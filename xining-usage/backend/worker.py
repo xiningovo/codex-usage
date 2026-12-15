@@ -49,6 +49,10 @@ def bar(db, target):
         stat = file.stat()
         info, prior, phase = usage(file,stat.st_size,stat.st_mtime_ns)
         if not info:
+            if (phase and phase.get('state')=='working' and phase.get('start')
+                    and file.suffix!='.zst' and time.time()-stat.st_mtime<1800):
+                output['live']=['working',max(0,int(time.time()*1000)-phase['start']),0]
+                output['key']=alias(target)
             return output
         all_use = info['total_token_usage']
         last = info.get('last_token_usage') or {}

@@ -83,7 +83,7 @@ function xiReports(card,data,ctx,prefs,refresh){
  const title=periods.find(([k])=>k===period)[1],comparison='较上一期 '+xiChange(r.tok,prior.tok);
  const line=el('div','row report-title','',card);
  el('b','',r.range,line);el('span','',comparison,line).title='上期 '+exact(prior.tok)+' Token，当前周期只计至今天';
- const grid=el('div','grid','',card);
+ const grid=el('div','grid report-grid','',card);
  for(const [label,value,hint] of [['Token 总量',compact(r.tok),exact(r.messages)+' 条消息'],['缓存命中率',pct(r.cache),'命中 '+compact(r.hits)+' · 未命中 '+compact(r.miss)],
    ['完成 '+r.completed+' 轮',xiElapsed(r.seconds),r.model]]){
    const tile=el('div','tile','',grid);tile.title=hint;

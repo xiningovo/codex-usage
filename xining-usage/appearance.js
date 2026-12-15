@@ -130,6 +130,8 @@ const xiAdditionalTheme=`
  .custom button,.actions button{height:25px}
  .sort-item button{height:21px}
  .frame button:disabled{opacity:.45;cursor:default}
+ .report-grid .tile small:last-child{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+ .report-grid .tile strong{white-space:normal;line-height:1.35;padding-block:2px}
  .report-title{margin:10px 0}.report-title span{color:var(--accent)}
  .report-note,.report-status{font-size:11px;color:var(--muted);line-height:1.6;overflow-wrap:anywhere;margin:8px 0}
  .trend,.context-chart{position:relative;display:flex;align-items:end;height:86px;gap:3px;margin:10px 0 5px;background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 25%);border-bottom:1px solid var(--line)}
