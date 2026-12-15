@@ -1,0 +1,454 @@
+// Render only inside containers supplied by the extension host.
+window.codexPlus.extension(ctx => {
+  const views = new Set();
+  const icons = {
+    total: 'M3 5c0-4 14-4 14 0s-14 4-14 0v10c0 4 14 4 14 0V5M3 10c0 4 14 4 14 0',
+    conversation: 'M3 15.5l1-4a7 7 0 1 1 3.5 3.7L3 16Z',
+    turn: 'M6 3 2 7l4 4M2 7h10a5 5 0 0 1 0 10H9',
+    cache: 'M17 9a7 7 0 0 0-12-4L3 7m0-4v4h4M3 11a7 7 0 0 0 12 4l2-2m0 4v-4h-4'
+  };
+  function status(root) {
+    const bar=el('div','bar','',root);
+    bar.setAttribute('role','group');
+    bar.setAttribute('aria-label','Token 用量');
+    const labels=['累计','本对话','本轮','缓存命中','上下文'];
+    const keys=['total','conversation','turn','cache','context'];
+    const fields=keys.map((key,i)=>{
+      const metric=el('span','metric','',bar);
+      metric.dataset.metric=key;
+      if(icons[key]){
+        const ns='http://www.w3.org/2000/svg';
+        const svg=document.createElementNS(ns,'svg'), path=document.createElementNS(ns,'path');
+        for(const [name,value] of Object.entries({viewBox:'0 0 20 20',fill:'none',stroke:'currentColor',
+          'stroke-width':'1.65','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))
+          svg.setAttribute(name,value);
+        path.setAttribute('d',icons[key]);svg.appendChild(path);metric.appendChild(svg);
+      } else el('i','ring','',metric);
+      el('span','',labels[i],metric);
+      const value=el('b','','—',metric);
+      return (short,detail)=>{
+        if(value.textContent!==short)value.textContent=short;
+        metric.title=detail;metric.setAttribute('aria-label',detail);
+      };
+    });
+    return {
+      update(d,id) {
+        const [n,turn,cache,used,cap,inputs,cached,outputs]=d?.selected || (id || !d?[]:[0,0]);
+        const fraction=cap && used!=null ? used/cap : null;
+        fields[0](compact(d?.total),'本机累计 '+exact(d?.total)+' Token（含归档和子代理）');
+        fields[1](compact(n),'本对话 '+exact(n)+' Token · 输入 '+exact(inputs)+' · 输出 '+exact(outputs));
+        fields[2](compact(turn),'本轮累计 '+exact(turn)+' Token');
+        fields[3](pct(cache),'本对话缓存命中 '+exact(cached)+' / '+exact(inputs)+' 输入 Token');
+        fields[4](pct(fraction),'上下文估算 '+exact(used)+' / '+exact(cap)+' Token');
+        bar.querySelector('.ring').style.setProperty('--arc',Math.max(0,Math.min(100,(fraction||0)*100))+'%');
+        if(!d)bar.setAttribute('data-stale','');else bar.removeAttribute('data-stale');
+      },
+      dispose(){bar.remove()}
+    };
+  }
+  const clock=()=>globalThis.performance?.now?.()??Date.now();
+  const composerRoot='[data-codex-composer-root]';
+  const homeRoot= composerRoot+'[data-composer-placement="home"]';
+  const anchorTimes=new WeakMap();
+  let lastNavigation=-Infinity, pendingClick=null;
+  // Only native New Chat buttons. Time the user's click without changing it.
+  function onNewChat(e){
+    if(e.isTrusted===false||e.defaultPrevented||e.button>0||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+    const button=e.target?.closest?.('button,[role="button"]');
+    if(!button||button.disabled||!button.closest('aside.app-shell-left-panel,nav[data-app-navigation-rail]')||
+      button.closest('[data-codex-plus-ext],[data-app-action-sidebar-thread-id],[data-app-action-sidebar-thread-title]'))return;
+    const label=(button.getAttribute('aria-label')||button.getAttribute('title')||button.textContent||'').trim();
+    if(label.length>65||!/^(?:新聊天|新对话|新會話|新對話|新会话|New chat|New thread|New conversation)(?:\s*[（(]?(?:Ctrl|⌘|Command)(?:\s|\+|Shift|Alt)*N[）)]?)?$/i.test(label))return;
+    const now=clock(),stamp=e.timeStamp;
+    const at=stamp>0&&now>=stamp&&now-stamp<3000?stamp:now;
+    pendingClick={at,dispatchMs:Math.round(now-at)};
+    // No DOM scan or layout in the input handler. A missing cache can start
+    // filling while the native page is still in transition.
+    if(!cached()&&!homeJob)ctx.setTimeout(()=>{
+      if(!ctx.disposed&&!document.hidden&&!homeJob&&!cached())loadHome();
+    },0);
+  }
+  const alive=v=>v.host.isConnected&&v.host.parentNode===v.container;
+  const inHome=v=>v.home||v.container.closest?.('[data-codex-composer-root]')?.getAttribute('data-composer-placement')==='home';
+  function session(){
+    try{return String(ctx.currentSessionId()||'')}catch{return ''}
+  }
+  const idFor=v=>inHome(v)?'':session();
+  const cacheName='overview-v1';
+  const usable=t=>Number.isFinite(t)&&Date.now()>=t&&Date.now()-t<21600000&&day(new Date(t))===day(new Date());
+  let saved=null,lastWrite=0;
+  function fromStorage(){
+    try{
+      const saved=ctx.storage?.get(cacheName);
+      if(!saved)return null;
+      if(!usable(saved.at)||!Number.isSafeInteger(saved.total)||saved.total<0||
+         !Array.isArray(saved.groups)||!saved.groups.every(group=>
+           Array.isArray(group)&&typeof group[0]==='string'&&Array.isArray(group[3])&&
+           group[3].every(r=>Array.isArray(r)&&r.length===6&&typeof r[0]==='string'&&typeof r[1]==='string'
+             &&r.slice(2).every(n=>Number.isSafeInteger(n)&&n>=0)))){
+        ctx.storage?.remove(cacheName);return null;
+      }
+      return {groups:saved.groups,total:saved.total,at:saved.at,selected:null,limits:[],hasActivity:false};
+    }catch{return null}
+  }
+  saved=fromStorage();
+  function remember(result){
+    if(!Array.isArray(result?.groups)||!Number.isSafeInteger(result.total))throw Error('本机汇总尚未就绪');
+    const at=Date.now();
+    saved={...result,at,selected:null};
+    // Only the anonymous numeric rollup, dates and model labels are stored.
+    // Never persist a selected conversation, its ID, quota or message contents.
+    if(ctx.storage && at-lastWrite>30000){
+      const entry={groups:result.groups,total:result.total,at};
+      try{
+        if(JSON.stringify(entry).length<128*1024)ctx.storage.set(cacheName,entry);
+        else ctx.storage.remove(cacheName);
+        lastWrite=at;
+      }catch{} // Restricted or full storage falls back to memory only.
+    }
+    return saved;
+  }
+  const cached=()=>saved&&usable(saved.at)?saved:null;
+  // Build at most one detached overview while the user is in a conversation.
+  let prepared=null, idleTask=null;
+  function shell(home){
+    const host=document.createElement('div');
+    host.className='xining-usage';
+    host.setAttribute('data-codex-plus-ext','xining-usage');
+    const root=host.attachShadow({mode:'open'});
+    el('style','',xiTheme,root);
+    const frame=home?el('div','frame','',root):null;
+    return {host,root,frame,ui:home?xiDashboard(frame):status(root)};
+  }
+  function dropPrepared(){
+    if(prepared){prepared.ui.dispose();prepared=null}
+  }
+  function prepare(){
+    if(!ctx.effect||idleTask||ctx.disposed||document.hidden||!cached()||
+       prepared?.value===saved||homeVisible())return;
+    const build=()=>{
+      idleTask=null;
+      if(ctx.disposed||document.hidden||homeVisible()||!views.size||!cached())return;
+      dropPrepared();
+      try{
+        const panel=shell(true);
+        panel.ui.update(saved);
+        prepared={...panel,value:saved};
+      }catch{dropPrepared()}
+    };
+    if(typeof window.requestIdleCallback==='function'){
+      const id=window.requestIdleCallback(build,{timeout:600});
+      idleTask=()=>window.cancelIdleCallback?.(id);
+    }else {
+      const id=setTimeout(build,45);
+      idleTask=()=>clearTimeout(id);
+    }
+  }
+  function paint(v,data,id='',preview=false){
+    if(ctx.disposed||!views.has(v)||!alive(v))return;
+    try{v.ui.update(data,id,preview)}
+    catch{
+      if(v.home && !v.repaired){
+        v.repaired=true;
+        v.ui.dispose();
+        v.ui=xiDashboard(v.frame);
+        try{v.ui.update(data,id,preview)}catch{v.ui.update(null)}
+      }
+      return;
+    }
+    if(!data||typeof requestAnimationFrame!=='function')return;
+    const name=v.home?'dashboard':id?'thread-bar':'bar';
+    if(v.home && data.groups){
+      const elapsed=Math.max(0,Math.round(clock()-v.since));
+      if(!v.first)v.first={cached:preview,contentMs:elapsed,...v.anchor};
+      if(!preview&&v.first.freshMs==null)v.first.freshMs=elapsed;
+    }
+    const phase=()=>v.home && v.first?.freshMs!=null ? 'dashboard-updated' : name;
+    if(v.seen===phase()||v.waiting||(id&&!data.selected))return;
+    v.waiting=true;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      v.waiting=false;
+      if(ctx.disposed||!views.has(v)||!alive(v)||document.hidden||idFor(v)!==id)return;
+      const element=v.root.querySelector(v.home?'.heat':'.bar');
+      if(!element?.isConnected)return;
+      if(v.home&&(element.querySelectorAll('.day').length!==(Number(element.dataset.span)||189)||v.root.querySelectorAll('.tile').length!==6))return;
+      if(!v.home&&(element.querySelectorAll('.metric').length!==5||element.hasAttribute('data-stale')))return;
+      if(element.checkVisibility&&!element.checkVisibility({opacityProperty:true,visibilityProperty:true}))return;
+      const box=element.getBoundingClientRect();
+      if(box.width<1||box.height<1||box.right<=0||box.left>=innerWidth||box.bottom<=0||box.top>=innerHeight)return;
+      v.seen=phase();
+      if(v.home&&v.first&&v.first.visibleMs==null){
+        const now=clock();
+        v.first.visibleMs=Math.max(0,Math.round(now-v.since));
+        if(v.click){
+          v.first.clickVisibleMs=Math.round(now-v.click.at);
+          if(pendingClick===v.click)pendingClick=null;
+        }
+      }
+      const timing=v.home&&v.first?{...v.first}:{};
+      ctx.backend.call('rendered',{view:name,width:Math.round(box.width),height:Math.round(box.height),...timing})
+        .then(ok=>{if(!ok)v.seen=''}).catch(()=>{v.seen=''});
+    }));
+  }
+
+  // Never let a slow request for one conversation block the home slot.
+  let homeJob=null,barJob=null,activeId=null,barData=null;
+  let dueHome=0,dueBar=0,retryHome=0,retryBar=0,preheatAt=0;
+  let scheduled=false,homeHandle,barHandle,repairAt=0;
+  const homeVisible=()=>[...views].some(v=>alive(v)&&inHome(v));
+  const retryDelay=n=>[250,650,1500,3500,8000][Math.min(n,4)];
+  function schedule(force=false){
+    if(ctx.disposed)return;
+    if(force){dueHome=0;dueBar=0}
+    if(scheduled||document.hidden)return;
+    scheduled=true;
+    Promise.resolve().then(()=>{scheduled=false;sync()});
+  }
+  function loadHome(){
+    if(homeJob||ctx.disposed)return;
+    const job={};
+    homeJob=job;
+    Promise.resolve().then(()=>ctx.backend.call('snapshot',{home:true,id:''},{timeout:5500})).then(result=>{
+      if(ctx.disposed||homeJob!==job)return;
+      const value=remember(result);
+      dueHome=Date.now()+15000;retryHome=0;
+      for(const v of views)if(inHome(v))paint(v,value);
+      prepare();
+    }).catch(()=>{
+      if(ctx.disposed||homeJob!==job)return;
+      const delay=retryDelay(retryHome++);
+      dueHome=Date.now()+delay;
+      preheatAt=Date.now()+5000;
+      for(const v of views)if(inHome(v))paint(v,null);
+      if(homeVisible())ctx.setTimeout(()=>schedule(),delay+10);
+    }).finally(()=>{if(homeJob===job)homeJob=null});
+  }
+  function preheat(total){
+    if(homeJob||Date.now()<preheatAt||!ctx.setTimeout)return;
+    const value=cached();
+    if(value&&(value.total===total||Date.now()-value.at<45000))return;
+    preheatAt=Date.now()+45000;
+    ctx.setTimeout(()=>{
+      if(ctx.disposed||document.hidden||homeJob||homeVisible()||!views.size)return;
+      loadHome();
+    },80);
+  }
+  function loadBar(id){
+    if(barJob?.id===id)return;
+    const job={id};
+    barJob=job;
+    Promise.resolve().then(()=>ctx.backend.call('snapshot',{id,home:false},{timeout:4500})).then(data=>{
+      if(ctx.disposed||barJob!==job||activeId!==id)return;
+      if(!data||!Number.isFinite(data.total))throw Error('用量暂时不可用');
+      barData=data;retryBar=0;dueBar=Date.now()+2400;
+      for(const v of views)if(!inHome(v)&&idFor(v)===id)paint(v,data,id);
+      if(id)preheat(data.total);
+    }).catch(()=>{
+      if(ctx.disposed||barJob!==job||activeId!==id)return;
+      const delay=retryDelay(retryBar++);
+      dueBar=Date.now()+delay;
+      ctx.setTimeout(()=>schedule(),delay+10);
+    }).finally(()=>{if(barJob===job)barJob=null});
+  }
+  function sync(){
+    if(ctx.disposed||document.hidden)return;
+    let wantsBar=false,wantsHome=false,hasBar=false,panels=0,homeBars=0;
+    const now=Date.now();
+    for(const v of views){
+      if(!alive(v))continue;
+      if(v.home)panels++;else hasBar=true;
+      if(inHome(v)){
+        wantsHome=true;
+        if(!v.home)homeBars++;
+        if(v.id!==''){
+          v.id='';v.seen='';dueHome=0;
+          const snapshot=cached();
+          if(snapshot||!v.home)paint(v,snapshot,'',!!snapshot);
+        }
+      }else wantsBar=true;
+    }
+    // Some routes reuse the same composer. Reconcile both missing and obsolete
+    // dashboards without refreshing intact slots or scanning an empty page.
+    if(now>=repairAt && homeHandle && barHandle && (!hasBar || homeBars!==panels)){
+      repairAt=now+300;
+      if(hasBar || panels || document.querySelector('[data-codex-composer-root]')){
+        if(!hasBar)repairAt=now+900;
+        try{(hasBar?homeHandle:barHandle).refresh()}catch{}
+        return;
+      }
+    }
+    if(wantsHome&&now>=dueHome)loadHome();
+    const id=wantsBar?session():null;
+    if(id!==activeId){
+      barJob=null;activeId=id;barData=null;dueBar=0;retryBar=0;
+    }
+    if(!wantsBar)return;
+    for(const v of views)if(alive(v)&&!inHome(v)&&v.id!==id){
+      v.id=id;v.seen='';
+      paint(v,barData,id);
+    }
+    if(now>=dueBar)loadBar(id);
+    if(!wantsHome&&prepared?.value!==saved)prepare();
+  }
+  function mount({container,slot}){
+    const since=clock(),home=slot==='home.above';
+    const anchor=home?container.parentElement?.nextElementSibling:null;
+    const event=anchor && anchorTimes.get(anchor);
+    const timing=event && since-event.at<3000
+      ?{anchorMs:Math.max(0,Math.round(since-event.at)),navigationMs:event.navigationMs}:{};
+    if(event)anchorTimes.delete(anchor);
+    const click=home&&pendingClick&&since-pendingClick.at<5000?pendingClick:null;
+    if(click){
+      timing.dispatchMs=click.dispatchMs;
+      timing.clickSlotMs=Math.round(since-click.at);
+      if(event&&event.at>=click.at)timing.clickAnchorMs=Math.round(event.at-click.at);
+    }
+    const reuse=!!(home&&prepared&&prepared.value===cached());
+    const {host,root,frame,ui}=reuse?prepared:shell(home);
+    if(home){
+      if(reuse)prepared=null;else dropPrepared();
+      timing.prebuilt=reuse;
+    }
+    container.appendChild(host);
+    const v={home,container,host,ui,root,frame,since,click,anchor:timing};
+    views.add(v);
+    let placementObserver;
+    const composer=!home && container.closest?.('[data-codex-composer-root]');
+    if(composer && typeof MutationObserver==='function' && !canObserveTree){
+      placementObserver=new MutationObserver(()=>{
+        if(!alive(v)||!views.has(v))return;
+        repairAt=0;
+        schedule();
+      });
+      placementObserver.observe(composer,{attributes:true,attributeFilter:['data-composer-placement']});
+    }
+    if(inHome(v)){
+      const value=cached();
+      if(alive(v)){
+        v.id='';
+        if(value||!home)paint(v,value,'',!!value);
+        if(home)for(const bar of views){
+          if(!bar.home && inHome(bar) && alive(bar) && bar.id!==''){
+            bar.id='';bar.seen='';
+            paint(bar,value,'',!!value);
+          }
+        }
+      }
+      dueHome=0;
+    }else dueBar=0;
+    schedule();
+    return ()=>{
+      placementObserver?.disconnect();
+      views.delete(v);v.ui.dispose();host.remove();
+      if(!views.size){activeId=null;barJob=null;barData=null;repairAt=0}
+      schedule();
+    };
+  }
+  // A new composer may appear between normal 200 ms host scans. Watch only
+  // structural changes, never text, user input, URLs, or conversation content.
+  const canObserveTree=typeof MutationObserver==='function' && typeof ctx.effect==='function';
+  const panelFor=node=>[...views].some(v=>v.home && alive(v)
+    && v.container.parentElement?.nextElementSibling===node);
+  function watchComposers(){
+    let stopped=false, resize=null;
+    const waiting=new Set();
+    function forget(node){
+      if(waiting.delete(node))resize?.unobserve(node);
+    }
+    function check(node){
+      if(stopped||ctx.disposed||document.hidden||!node.isConnected||!node.matches(homeRoot)){
+        forget(node);return;
+      }
+      if(panelFor(node)){forget(node);return}
+      if(!anchorTimes.has(node)){
+        const at=clock(),delta=at-lastNavigation;
+        anchorTimes.set(node,{at,navigationMs:delta>=0&&delta<3000?Math.round(delta):undefined});
+        lastNavigation=-Infinity;
+      }
+      // A just-created root may still be hidden during the transition.
+      // Wait for its first non-zero layout, without polling the page.
+      if(!homeHandle)return;
+      if(resize && node.checkVisibility && !node.checkVisibility()){
+        if(!waiting.has(node)){waiting.add(node);resize.observe(node)}
+        return;
+      }
+      repairAt=0;
+      // The host itself checks visibility. Avoid a forced layout before it.
+      try{homeHandle.refresh()}catch{schedule()}
+      if(panelFor(node)){forget(node);return}
+      if(resize&&!waiting.has(node)){waiting.add(node);resize.observe(node)}
+    }
+    if(typeof ResizeObserver==='function')resize=new ResizeObserver(entries=>{
+      for(const {target} of entries)if(waiting.has(target))check(target);
+    });
+    const observer=new MutationObserver(records=>{
+      if(stopped||ctx.disposed||document.hidden)return;
+      const homes=new Set();
+      let reconcile=false;
+      for(const record of records){
+        const target=record.target;
+        if(record.type==='attributes'){
+          if(target.matches(homeRoot))homes.add(target);
+          else {forget(target);anchorTimes.delete(target);reconcile=true}
+          continue;
+        }
+        if(!record.addedNodes.length)continue;
+        if(target.closest?.('[data-codex-plus-ext],[data-measured-turn],[data-virtualized-turn],[data-message-author-role]'))continue;
+        for(const node of record.addedNodes){
+          if(node.nodeType!==1||!node.isConnected||node.hasAttribute('data-codex-plus-ext'))continue;
+          if(node.matches(homeRoot))homes.add(node);
+          else if(node.childElementCount){
+            const nested=node.querySelector(homeRoot);
+            if(nested)homes.add(nested);
+          }
+        }
+      }
+      for(const node of waiting)if(!node.isConnected)forget(node);
+      for(const node of homes)check(node);
+      if(reconcile||[...views].some(v=>!alive(v))){repairAt=0;schedule()}
+    });
+    observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,
+      attributeFilter:['data-composer-placement','data-codex-composer-root']});
+    const visible=()=>{
+      if(!document.hidden)for(const node of document.querySelectorAll(homeRoot))check(node);
+    };
+    ctx.listen(document,'visibilitychange',visible);
+    if(window.navigation?.addEventListener)
+      ctx.listen(window.navigation,'currententrychange',()=>{lastNavigation=clock()});
+    visible();
+    return ()=>{stopped=true;observer.disconnect();resize?.disconnect();waiting.clear()};
+  }
+  barHandle=ctx.registerSlot({slot:'composer.below',render:mount});
+  homeHandle=ctx.registerSlot({slot:'home.above',render:mount});
+  // Optional read-only SDK service. Return only a daily aggregate, never project or thread metadata.
+  let rollup=null;
+  ctx.provide?.('xiningUsageDailyV1',{
+    previousLayout(){
+      const prior=ctx.storage?.get('companion-layout-v1');
+      return prior&&{size:prior.size,y:prior.y,side:prior.side,collapsed:prior.collapsed};
+    },
+    read(refresh=false){
+      if(ctx.disposed)return;
+      const snap=cached();
+      if(!homeJob&&(refresh||!snap?.activityUntil||Date.now()-snap.at>30000))loadHome();
+      if(!snap?.activityUntil)return;
+      if(rollup?.at!==snap.at){
+        let today=0;
+        const key=day(new Date(snap.at));
+        for(const group of snap.groups)for(const row of group[3])if(row[0]===key)today+=row[3];
+        rollup={at:snap.at,activityUntil:snap.activityUntil,today,limits:snap.limits};
+      }
+      return {...rollup,limits:rollup.limits.map(r=>r.slice())};
+    }
+  });
+  if(canObserveTree)ctx.effect(watchComposers);
+  ctx.listen(document,'click',onNewChat,{capture:true,passive:true});
+  ctx.effect?.(()=>()=>{idleTask?.();idleTask=null;dropPrepared();pendingClick=null});
+  ctx.onScan(()=>schedule(),{phase:'light'});
+  const wake=()=>{if(document.hidden)pendingClick=null;repairAt=0;schedule(true)};
+  ctx.listen(document,'visibilitychange',wake);
+  ctx.listen(window,'focus',wake);
+  ctx.listen(window,'pageshow',wake);
+  ctx.setInterval(()=>schedule(),350);
+  schedule();
+});

@@ -1,0 +1,100 @@
+// Private stdin/stdout pipes only. No network listener or shell commands.
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+
+const script = fileURLToPath(new URL('./worker.py', import.meta.url));
+const manifest=new URL('../codexpp.json',import.meta.url);
+const {version}=JSON.parse(readFileSync(manifest,'utf8'));
+const python = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'),
+  'Programs', 'Python', 'Python311', 'python.exe');
+
+function createReader() {
+  let worker, idle;
+  const queue = [];
+  function end(proc) {
+    if (worker !== proc) return;
+    worker = null;
+    clearTimeout(idle);
+    for (const entry of queue.splice(0)) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('本机用量暂不可用'));
+    }
+    proc.stdin.end();
+  }
+  function start() {
+    if (!existsSync(python)) throw new Error('需要本机 Python 3.11');
+    const proc = spawn(python, ['-I', '-B', '-u', script], {
+      stdio: ['pipe','pipe','ignore'], shell: false, windowsHide: true,
+      env: Object.fromEntries(['SYSTEMROOT','WINDIR','USERPROFILE','LOCALAPPDATA','TEMP','TMP','CODEX_HOME']
+        .filter(k => process.env[k]).map(k => [k,process.env[k]]))
+    });
+    worker = proc;
+    proc.on('error', () => end(proc));
+    proc.stdin.on('error', () => end(proc));
+    proc.once('close', () => end(proc));
+    createInterface({input:proc.stdout}).on('line', line => {
+      if (proc !== worker) return;
+      const item = queue.shift();
+      if (!item) return end(proc);
+      clearTimeout(item.timer);
+      try {
+        const result = JSON.parse(line);
+        if (result.error) throw new Error();
+        item.resolve(result);
+      } catch { item.reject(new Error('本机统计读取失败')); }
+      if (!queue.length) idle = setTimeout(() => end(proc), 45000);
+    });
+    return proc;
+  }
+  return async function read({id = '', home = false} = {}) {
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{0,100}$/.test(id) || queue.length >= 6)
+        throw new Error('无效的用量请求');
+      clearTimeout(idle);
+      const proc = worker || start();
+      return new Promise((resolve,reject) => {
+        const timer = setTimeout(() => {end(proc); proc.kill();}, 16000);
+        queue.push({resolve,reject,timer});
+        proc.stdin.write(JSON.stringify({id,home:!!home && !id})+'\n');
+      });
+  };
+}
+
+export default function localUsage({dataDir} = {}) {
+  const readSummary = createReader(), readBar = createReader();
+  let summary = null;
+  return {
+    async rendered({view, width, height, cached, contentMs, visibleMs, anchorMs, navigationMs, freshMs,
+                    prebuilt,dispatchMs,clickSlotMs,clickAnchorMs,clickVisibleMs} = {}) {
+      if (!dataDir || !['bar','dashboard','thread-bar'].includes(view)
+          || ![width,height].every(x=>Number.isInteger(x)&&x>0&&x<=32768)) return false;
+      const record = {version, at:new Date().toISOString(), view, width, height};
+      if(view==='dashboard' && typeof cached==='boolean' &&
+          [contentMs,visibleMs].every(n=>Number.isSafeInteger(n)&&n>=0)){
+        Object.assign(record,{cached,contentMs,visibleMs});
+        if(typeof prebuilt==='boolean')record.prebuilt=prebuilt;
+        if([dispatchMs,clickSlotMs,clickVisibleMs].every(ms=>Number.isSafeInteger(ms)&&ms>=0)
+            && dispatchMs<=clickSlotMs && clickSlotMs<=5000 && clickSlotMs<=clickVisibleMs && clickVisibleMs<15000){
+          Object.assign(record,{dispatchMs,clickSlotMs,clickVisibleMs});
+          if(Number.isSafeInteger(clickAnchorMs)&&clickAnchorMs>=dispatchMs&&clickAnchorMs<=clickSlotMs)
+            record.clickAnchorMs=clickAnchorMs;
+        }
+        for(const [key,ms] of Object.entries({anchorMs,navigationMs,freshMs})){
+          if(Number.isSafeInteger(ms)&&ms>=0&&ms<=120000)record[key]=ms;
+        }
+      }
+      await writeFile(join(dataDir,'rendered-'+view+'.json'),JSON.stringify(record)+'\n','utf8');
+      return true;
+    },
+    async snapshot(args = {}) {
+      if (!args.home || args.id) return readBar(args);
+      // A full history scan and the selected chat never share a busy pipe.
+      if (!summary) summary=readSummary({home:true}).finally(()=>{summary=null});
+      return summary;
+    }
+  };
+}

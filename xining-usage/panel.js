@@ -1,0 +1,270 @@
+const el=(tag,cls,text,parent)=>{let child=document.createElement(tag);child.className=cls;child.textContent=text;parent.appendChild(child);return child};
+
+const shortNumber=new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:2});
+const fullNumber=new Intl.NumberFormat('zh-CN');
+const dailyNumber=new Intl.NumberFormat('en',{notation:'compact',maximumSignificantDigits:3});
+const tinyNumber=new Intl.NumberFormat('en',{notation:'compact',maximumSignificantDigits:2});
+const weekdayNames=['周日','周一','周二','周三','周四','周五','周六'];
+const compact=n=>n==null?'—':shortNumber.format(n);
+const pct=n=>n==null?'—':(n*100).toFixed(1)+'%';
+const exact=n=>n==null?'—':fullNumber.format(n);
+ const day=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+function xiDashboard(root){
+ const card=el('article','','',root);
+ card.setAttribute('aria-label','本机用量统计');
+ card.setAttribute('aria-live','off');
+ let data=null,tab=0,span=0,archive=true,project='',period='24h',timer=0;
+ let waiting=0;
+ card.textContent='正在汇总本机用量…';
+ const dateTime=ms=>new Date(ms).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ function remaining(ms){
+   const s=Math.ceil(ms/1000),days=Math.floor(s/86400);
+   const clock=[Math.floor(s/3600)%24,Math.floor(s/60)%60,s%60].map(v=>String(v).padStart(2,'0')).join(':');
+   return (days?days+' 天 ':'')+clock;
+ }
+ function quotaView(btn){
+   const grid=el('div','quotas','',card),clocks=[];
+   if(!data.limits.length)el('small','','暂无本地额度快照',grid);
+   for(const [stamp,minutes,used,reset] of data.limits){
+     const box=el('div','quota','',grid);
+     const label=minutes===10080?'每周额度':minutes?minutes/60+' 小时额度':'账户额度';
+     const left=Math.min(100,Math.max(0,100-used));
+     el('div','',label,box);
+     const amount=el('strong','','剩余 '+Number(left.toFixed(1))+'%',box);
+     const track=el('div','track','',box);
+     el('div',left<=10?'urgent':left<=20?'low':'','',track).style.width=left+'%';
+     const counter=el('small','','',box);
+     el('small','',reset?'重置时间 '+dateTime(reset*1000):'未记录重置时间',box);
+     el('small','','快照时间 '+dateTime(Date.parse(stamp)),box);
+     clocks.push(()=>{
+       if(!reset)return;
+       const ms=reset*1000-Date.now();
+       if(ms<=0){amount.textContent='等待新快照';track.hidden=true;counter.textContent='原额度周期已结束';return}
+       counter.textContent='距重置 '+remaining(ms);
+     });
+   }
+   const tick=()=>clocks.forEach(fn=>fn());
+   tick();if(clocks.length)timer=setInterval(tick,1000);
+   const head=el('div','trendhead','',card);
+   el('b','','本机 Token 活动',head);
+   if(!data.hasActivity){el('p','','暂无分时用量记录',card);return}
+   const options=el('nav','','',head);
+   for(const [k,label] of [['24h','24 小时'],['7d','7 天'],['30d','30 天']])
+     btn(options,label,()=>period=k,period===k);
+   const values=data.activity[period],step=period==='24h'?3600:86400,end=data.activityUntil;
+   const max=Math.max(1,...values),sum=values.reduce((n,v)=>n+v,0);
+   el('strong','',sum.toLocaleString('zh-CN')+' Token',card);
+   const graph=el('div','activity','',card),axis=el('div','trendhead','',card);
+   el('small','',dateTime((end-values.length*step)*1000),axis);
+   el('small','',dateTime(end*1000),axis);
+   const hint='仅统计有时间明细的记录，'+(step===3600?'每柱 1 小时':'每柱 24 小时');
+   const note=el('div','activity-note',hint,card);
+   let selected=null;
+   values.forEach((v,i)=>{
+     const start=end-(values.length-i)*step;
+     const label=dateTime(start*1000)+' – '+dateTime((start+step)*1000)+'  ·  '+(v?v.toLocaleString('zh-CN')+' Token':'无用量记录');
+     const button=el('button','','',graph);button.type='button';button.setAttribute('aria-label',label);
+     const mark=el('span','','',button);mark.style.height=v?Math.max(3,100*v/max)+'%':'2px';
+     if(!v)mark.style.background='var(--line)';
+     button.onmouseenter=button.onfocus=()=>note.textContent=label;
+     button.onmouseleave=button.onblur=()=>note.textContent=selected?.getAttribute('aria-label')||hint;
+     button.onclick=()=>{
+       selected?.setAttribute('aria-pressed','false');
+       selected=selected===button?null:button;
+       selected?.setAttribute('aria-pressed','true');
+       note.textContent=selected?label:hint
+     };
+   });
+ }
+ function calendar(heat,tooltip,tip,dates,daily,now){
+  const today=day(now);
+  const start=new Date(now.getFullYear(),now.getMonth(),now.getDate(),12);
+  start.setDate(start.getDate()-(span?span-1:182+(start.getDay()+6)%7));
+  const count=span||189;
+  const md=d=>(d.getMonth()+1)+'/'+d.getDate();
+  const hint=span?md(start)+' – '+md(now)+' · 每日 Token':'近 27 周 · 悬停查看每日 Token 和消息数';
+  heat.dataset.span=String(span);
+  heat.setAttribute('role','group');
+  heat.setAttribute('aria-label',(span?'近 '+span+' 天':'近 27 周')+'每日 Token 用量');
+  if(heat.children.length!==count)heat.replaceChildren();
+  const first=day(start);
+  const max=Math.max(1,...[...daily].filter(([k])=>k>=first&&k<=today).map(([,n])=>n));
+  const active=heat.querySelector('[data-current]');
+  function hide(){
+   const prev=heat.querySelector('[data-current]');
+   if(prev)delete prev.dataset.current;
+   tooltip.hidden=true;
+   tip.parentElement.removeAttribute('data-inspecting');
+   tip.textContent=hint;
+  }
+  function show(cell){
+   if(cell.disabled)return;
+   const prev=heat.querySelector('[data-current]');
+   if(prev&&prev!==cell)delete prev.dataset.current;
+   cell.dataset.current='true';
+   const label=cell.getAttribute('aria-label');
+   tip.parentElement.setAttribute('data-inspecting','');
+   tip.textContent=label;
+   tooltip.textContent=label;
+   tooltip.hidden=false;
+   const x=cell.offsetLeft+(cell.offsetWidth-tooltip.offsetWidth)/2;
+   tooltip.style.left=Math.max(0,Math.min(x,heat.clientWidth-tooltip.offsetWidth))+'px';
+   const above=cell.offsetTop-tooltip.offsetHeight-7;
+   const edge=Math.max(0,card.getBoundingClientRect().top);
+   tooltip.style.top=(cell.getBoundingClientRect().top-edge<tooltip.offsetHeight+9
+      ?cell.offsetTop+cell.offsetHeight+8:above)+'px';
+  }
+  const d=new Date(start), cells=Array.from(heat.children);
+  const fragment=document.createDocumentFragment();
+  for(let j=0;j<count;j++,d.setDate(d.getDate()+1)){
+   const k=day(d),v=dates.get(k)||0,t=daily.get(k)||0;
+   const cell=cells[j]||el('button','day','',fragment);
+   const disabled=k>today;
+   const level=v||t?(t?Math.ceil(5*(t/max)**.35):1):0;
+   const revision=[k,v,t,disabled,level,today].join('|');
+   if(cell.__usageRevision===revision)continue;
+   cell.__usageRevision=revision;
+   cell.type='button';
+   cell.dataset.date=k;
+   cell.disabled=disabled;
+   cell.style.visibility=k>today?'hidden':'';
+   cell.tabIndex=k===today?0:-1;
+   if(k===today)cell.setAttribute('aria-current','date');
+   else cell.removeAttribute('aria-current');
+   if(level)cell.dataset.level=level;
+   else delete cell.dataset.level;
+   cell.setAttribute('aria-label',cell.disabled?k+' · 不在统计范围':k+' · '+exact(t)+' Token · '+exact(v)+' 条消息');
+   if(span){
+     cell.replaceChildren();
+     if(span===7)el('span','weekday',k===today?'今天':weekdayNames[d.getDay()],cell);
+     const date=el('time','day-date',md(d),cell);
+     date.setAttribute('datetime',k);
+     el('span','day-amount',dailyNumber.format(t),cell);
+     if(span===7)el('span','day-tiny',tinyNumber.format(t),cell);
+   }
+   cell.onmouseenter=cell.onfocus=cell.onclick=()=>show(cell);
+   cell.onblur=cell.onmouseleave=hide;
+   cell.onkeydown=e=>{
+    if(e.key==='Escape'){hide();return}
+    const cols=span===30?(Number(globalThis.getComputedStyle?.(heat).getPropertyValue('--day-columns'))||10):7;
+    const step=(span?{ArrowLeft:-1,ArrowRight:1,ArrowUp:-cols,ArrowDown:cols}
+                   :{ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1})[e.key];
+    let index;
+    if(e.key==='Home')index=0;
+    else if(e.key==='End')index=span?count-1:182+(now.getDay()+6)%7;
+    else if(step)index=j+step;
+    else return;
+    e.preventDefault();
+    const next=heat.children[index];
+    if(next&&!next.disabled){
+      cell.tabIndex=-1;next.tabIndex=0;next.focus();
+    }
+   }
+  }
+  if(fragment.firstChild)heat.appendChild(fragment);
+  heat.onmouseleave=hide;
+  if(active&&!active.disabled)show(active);else hide();
+ }
+ function render(update=false){
+  clearInterval(timer);
+  const reuse=update&&tab===0&&card.querySelector('.heat')
+    && card.querySelector('select')?.children.length===1+new Set(data.groups.map(g=>g[0])).size;
+  if(!reuse)card.replaceChildren();
+  function btn(n,t,action,on=false){const b=el('button',on?'on':'',t,n);b.type='button';b.setAttribute('aria-pressed',String(on));b.onclick=()=>{action();render()};return b}
+  if(!reuse){
+  const head=el('header','','',card);
+
+  const tabs=el('nav','','',head);
+  ['概览','模型','额度与活动'].forEach((s,i)=>btn(tabs,s,()=>tab=i,tab===i));
+  el('small','scope','本机用量',head);
+  if(tab===2){quotaView(btn);return}
+  const filters=el('div','actions','',card);
+
+
+  const select=el('select','','',filters);
+  select.setAttribute('aria-label','项目筛选');
+  const projects=[...new Set(data.groups.map(g=>g[0]))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));
+  if(!projects.includes(project))project='';
+  for(const name of ['',...projects]){
+    const opt=el('option','',name||'全部项目',select);
+    opt.value=name;
+    opt.selected=name===project;
+  }
+  select.onchange=()=>{project=select.value;render()};
+  btn(filters,archive?'含归档':'不含归档',()=>archive=!archive,archive);
+  const periods=el('nav','','',filters);
+  [0,30,7].forEach(n=>btn(periods,n?n+' 天':'全部',()=>span=n,span===n));
+  }
+  const now=new Date(),today=day(now);
+  const start=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1-span,12);
+  const cutoff=span?day(start):'',dates=new Map(),daily=new Map(),models=new Map();
+  let sessions=0,arch=0,msg=0,tok=0,sub=0,input=0,hit=0,undated=0;
+  for(const [proj,a,child,events] of data.groups){
+    if((project&&proj!==project)||(!archive&&a))continue;
+    let counted=false;
+    for(const [d,m,n,t,k,c] of events){
+     if(!d)undated+=t;
+     if(d<cutoff || (span&&d>today))continue;
+     if(!counted){sessions++;arch+=a;counted=true}
+     msg+=n;tok+=t;sub+=child*t;input+=k;hit+=c;
+     if(n)dates.set(d,(dates.get(d)||0)+n);
+     if(d)daily.set(d,(daily.get(d)||0)+t);
+     models.set(m,(models.get(m)||0)+t)
+    }
+  }
+  const rank=[...models].filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
+  if(tab===1){
+    if(!rank.length)el('p','','暂无记录',card);
+    for(const [m,t] of rank.slice(0,7)){const r=el('div','row','',card);el('b','',m,r).title=m;el('span','',compact(t)+'   ·   '+pct(tok?t/tok:null),r)}
+  }else{
+    const grid=card.querySelector('.grid')||el('div','grid','',card);
+    grid.replaceChildren();
+    for(const [label,val,hint] of [['会话数',sessions,'当前 '+(sessions-arch)+' · 归档 '+arch],['消息数',msg.toLocaleString(),'用户和助手消息'],['Token 总量',compact(tok),'子代理 '+pct(tok?sub/tok:null)],['活跃天数',dates.size,'按消息日期统计'],['缓存命中率',pct(input?hit/input:null),'有效输入 '+compact(input)],['最常用模型',rank[0]?.[0]||'—','按 Token 用量']]){
+      const tile=el('div','tile','',grid);el('small','',label,tile);el('strong','',val,tile).title=label==='Token 总量'?exact(tok)+' Token':String(val);el('small','',hint,tile)
+    }
+    const wrap=card.querySelector('.calendar')||el('div','calendar','',card);
+    const heat=wrap.querySelector('.heat')||el('div','heat','',wrap);
+    const tooltip=wrap.querySelector('.bubble')||el('div','bubble','',wrap);
+    tooltip.setAttribute('aria-hidden','true');
+    const caption=card.querySelector('.day-caption')||el('div','day-caption','',card);
+    const tip=caption.querySelector('.day-label')||el('small','day-label','',caption);
+    if(span && !caption.querySelector('.day-legend')){
+      const key=el('small','day-legend','',caption);
+      key.setAttribute('aria-label','每日 Token 用量从少到多');
+      el('span','','少',key);
+      for(let level=0;level<=5;level++){
+        const swatch=el('i','','',key);
+        if(level)swatch.dataset.level=level;
+      }
+      el('span','','多',key);
+    }
+    calendar(heat,tooltip,tip,dates,daily,now);
+  }
+  const foot=card.querySelector('footer')||el('footer','','',card);
+  foot.textContent=undated?'有 '+exact(undated)+' Token 缺少日期，仅计入全部用量':'仅统计本机记录 · 按本地日期汇总';
+ }
+
+ let previous='', lastDay='';
+ return {
+   update(next,_id,cached=false){
+     clearTimeout(waiting);
+     card.setAttribute('aria-busy',String(cached));
+     card.removeAttribute('data-refreshing');
+     if(cached)waiting=setTimeout(()=>card.setAttribute('data-refreshing',''),300);
+     if(!next?.groups){
+       if(!data)card.textContent='暂时无法读取本机统计，稍后自动重试';
+       else card.setAttribute('data-stale','');
+       return;
+     }
+     const today=day(new Date());
+     if(next===data&&today===lastDay&&!card.hasAttribute('data-stale'))return;
+     const key=JSON.stringify([next.groups,next.limits,tab===2?next.activity:null]);
+     card.removeAttribute('data-stale');
+     data=next;
+     if(previous===key && today===lastDay)return;
+     previous=key;lastDay=today;
+     render(true);
+   },
+   dispose(){clearTimeout(waiting);clearInterval(timer);card.remove()}
+ };
+}

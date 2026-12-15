@@ -1,0 +1,23 @@
+{
+  "id": "xining-usage",
+  "name": "用量 · 对话与日历",
+  "version": "1.11.1",
+  "description": "在输入框下显示用量条，在新对话显示概览、热力图和模型分布。可独立使用。",
+  "engines": {
+    "codexpp": ">=2.9.12 <3"
+  },
+  "renderer": [
+    "theme.js",
+    "panel.js",
+    "main.js"
+  ],
+  "backend": {
+    "script": "backend/main.mjs"
+  },
+  "permissions": {
+    "routes": []
+  },
+  "replaces": [
+    "usage-statusline"
+  ]
+}
