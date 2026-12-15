@@ -138,19 +138,42 @@ const xiAdditionalTheme=`
  .report-grid .tile strong{white-space:normal;line-height:1.35;padding-block:2px}
  .report-title{margin:10px 0}.report-title span{color:var(--accent)}
  .report-note,.report-status{font-size:11px;color:var(--muted);line-height:1.6;overflow-wrap:anywhere;margin:8px 0}
- .trend,.context-chart{position:relative;display:flex;align-items:end;height:86px;gap:3px;margin:10px 0 5px;background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 25%);border-bottom:1px solid var(--line)}
+ .trend,.context-chart,.speed-chart{position:relative;display:flex;align-items:end;height:86px;gap:3px;margin:10px 0 5px;background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 25%);border-bottom:1px solid var(--line)}
  .trend button{position:relative;display:flex;flex:1;align-items:end;min-width:0;max-width:60px;height:100%;padding:0;border:none;background:none}
  .trend button:hover{background:var(--tile)}
  .trend i{width:100%;border-radius:3px 3px 0 0;background:color-mix(in srgb,var(--accent) 80%,transparent)}
  .trend span{position:absolute;left:50%;width:6px;height:6px;background:#eda34d;border-radius:50%;transform:translate(-50%,50%);box-shadow:0 0 0 1px var(--base)}
- .trend-label{margin:10px 0 4px;font-size:11.5px;font-variant-numeric:tabular-nums}
+ .daily-split{display:block;margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+ .periods{display:flex;gap:3px;margin:7px 0 4px}
+ .periods button{display:flex;align-items:center;flex-direction:column;flex:1;min-width:0;height:auto;border:0;padding:3px 0;background:transparent}
+ .periods button.on,.periods button:is(:hover,:focus-visible){background:var(--tile)}
+ .periods button span{display:flex;width:78%;height:66px;align-items:flex-end;gap:2px}
+ .periods button i{background:var(--accent);flex:1;border-radius:3px 3px 0 0}
+ .periods button i+i{opacity:.36}
+ .periods small{max-width:100%;font-size:10px;margin-top:3px}
+ .period-caption{color:var(--muted)}
+ .model-item{padding:10px 1px;border-bottom:1px solid var(--line)}
+ .model-item b:first-child{overflow-wrap:anywhere;min-width:0}
+ .model-item b:last-child{color:var(--accent)}
+ .model-meter,.model-meter i{height:4px;border-radius:9px}
+ .model-meter{background:var(--line);margin:6px 0}
+ .model-meter i{display:block;background:var(--accent)}
+ .model-numbers{color:var(--muted);font-size:11px}
+ .data-save small{white-space:normal;overflow-wrap:anywhere;margin-right:auto}
+ .speed-head{margin-top:12px;--instant:light-dark(#b35210,#ffb66d)}
+ .speed-head button:nth-child(2){color:var(--accent)}
+ .speed-head button:last-child{color:var(--instant)}
+ .speed-chart{--instant:light-dark(#b35210,#ffb66d);cursor:crosshair}
+ .speed-chart path{fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+ .bar [data-metric=speed][role=button]{cursor:pointer}
+ .speed-label,.trend-label{margin:10px 0 4px;font-size:11.5px;font-variant-numeric:tabular-nums}
  .rank-line{position:relative;display:grid;grid-template-columns:25px minmax(0,1fr) auto;align-items:center;width:100%;height:34px;text-align:left;padding:0 8px;margin:5px 0;border:0;background:linear-gradient(to right,color-mix(in srgb,var(--accent) 14%,transparent) var(--width),var(--tile) var(--width));border-radius:7px}
  .rank-line span,.turn-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .turn-row{display:grid;grid-template-columns:1.6fr 1fr 1.15fr .76fr .66fr;text-align:right;gap:4px;font-size:11.5px;padding:6px 0;border-bottom:1px solid var(--line)}
  .turn-row span:first-child{text-align:left}.turn-head{color:var(--muted);font-size:11px}
- .context-chart svg{width:100%;height:100%}
+ .context-chart svg,.speed-chart svg{width:100%;height:100%}
  .context-chart polyline{stroke:var(--accent);stroke-width:1.7;fill:none;vector-effect:non-scaling-stroke}
- .context-chart i,.context-chart b{position:absolute;height:100%;width:1px;background:currentColor;opacity:.55}
+ .context-chart i,.context-chart b,.speed-chart i{position:absolute;height:100%;width:1px;background:currentColor;opacity:.55}
  .context-chart b{background:#eca84c;width:2px}
  @container (max-width:460px){.frame header .scope{display:none}header nav button{padding:0 6px;font-size:11px}}
 `;

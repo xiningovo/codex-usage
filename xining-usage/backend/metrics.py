@@ -30,6 +30,13 @@ def _read_marker(line):
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError):pass
     return None
 
+def inherited_output(info):
+    # A resumed log can begin with earlier turns. Only the first recorded
+    # step belongs to the first observable speed interval.
+    total=(info.get('total_token_usage') or {}).get('output_tokens')
+    step=(info.get('last_token_usage') or {}).get('output_tokens')
+    return total-step if isinstance(total,int) and isinstance(step,int) and 0<=step<=total else 0
+
 @lru_cache(256)
 def usage(path,size,mtime):
     latest=prior=phase=None
@@ -49,7 +56,7 @@ def usage(path,size,mtime):
                     if kind=='task_complete':end=value['at']
         if end and phase:phase['lastComplete']=end
         return latest,prior or 0,phase
-    samples=[]
+    samples=[];initial_output=0
     def finish(previous):
         # Walk back to the first occurrence of each output count: repeated
         # quota-only records must never increase the apparent decoding speed.
@@ -81,10 +88,12 @@ def usage(path,size,mtime):
                         if latest is None:latest=value
                         return finish(prior)
                     if latest is None:latest=value
+                    initial_output=inherited_output(value)
                     count=value['total_token_usage'].get('output_tokens')
                     if isinstance(count,int) and count>0:
                         if samples and samples[-1][1]==count:samples[-1][0]=value['_sample_ms']
                         elif len(samples)<2:samples.append([value['_sample_ms'],count])
+    if phase and start:phase["priorOutput"]=initial_output
     return finish(0)
 
 
@@ -119,22 +128,29 @@ def rows_from(path):
 @lru_cache(180)
 def parse(path,size,mtime):
     days=defaultdict(Counter);last=[0]*4;model=None;limits=None;activity=[];spans=[];start=None
+    anchor=None
+    markers=(*_MARKS,b'"user_message"',b'"agent_message"',b'"turn_context"')
     with rows_from(path) as f:
         for row in f:
             head=row[:256]
-            if not any(x in head for x in (b'"token_count"',b'"user_message"',b'"agent_message"',b'"turn_context"',b'"task_started"',b'"task_complete"')):continue
+            if not any(x in head for x in markers):continue
             try:
                 e=json.loads(row);p=e['payload']
                 if e['type']=='turn_context':
-                    model=p.get('model');continue
+                    next_model=p.get('model')
+                    if model and next_model!=model:anchor=None
+                    model=next_model;continue
                 if e['type']!='event_msg':continue
                 moment=datetime.fromisoformat(e['timestamp']).astimezone()
                 d=moment.date()
-                if p['type']=='task_started':start=moment.timestamp();continue
+                if p['type']=='task_started':
+                    start=moment.timestamp();anchor=int(start*1000);continue
+                if p['type'] in _PHASE and p['type']!='task_complete':
+                    start=anchor=None;continue
                 if p['type']=='task_complete':
                     end=moment.timestamp()
                     if start is not None and 0<=end-start<7*86400:spans.append((start,end))
-                    start=None;continue
+                    start=anchor=None;continue
                 if p['type'] in ('user_message','agent_message'):
                     days[d,model]['msg']+=1;continue
                 if p['type']!='token_count':continue
@@ -159,6 +175,14 @@ def parse(path,size,mtime):
                     for key,v,b in zip(('tok','in','hit','out'),vals,last):c[key]+=max(0,v-b)
                     if a.get('cached_input_tokens') is not None:
                         c['known']+=max(0,vals[1]-last[1])
+                    output=vals[3]-last[3]-(inherited_output(info) if not last[0] else 0)
+                    if start is not None and output>0:
+                        ms=int(moment.timestamp()*1000)
+                        if anchor is not None and ms>anchor:
+                            c['sample_out']+=output
+                            c['sample_ms']+=ms-anchor
+                            c['samples']+=1
+                        anchor=ms
                     last=vals
             except (KeyError,ValueError,TypeError):continue
     return dict(days),limits,tuple(activity),tuple(spans)

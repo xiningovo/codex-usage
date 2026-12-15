@@ -36,7 +36,7 @@ window.codexPlus.extension(ctx => {
     });
     const speed=el('span','rate','',bar),elapsed=el('span','rate','',bar);
     const mean=el('span','average','',speed),instant=el('span','instant','',speed);
-    speed.dataset.metric='speed';elapsed.dataset.metric='elapsed';
+    speed.dataset.metric='speed';speed.setAttribute('aria-label','查看平均和瞬时输出速度曲线');elapsed.dataset.metric='elapsed';
     function rateCell(parent,label,suffix){
       parent.append(label+' ');
       const value=el('span','speed-value','—',parent);
@@ -99,7 +99,7 @@ window.codexPlus.extension(ctx => {
     }):null;
     resize?.observe(bar);
     let key='',dialog;
-    function detail(){
+    function detail(rateFirst=false){
       if(!key||dialog?.open)return;
       dialog=el('dialog','insight-dialog','',root);
       dialog.setAttribute('aria-label','本对话的用量历史');
@@ -108,11 +108,11 @@ window.codexPlus.extension(ctx => {
       xiBtn(head,'关闭',()=>dialog.close());
       const current=dialog;current.onclose=()=>current.remove();
       dialog.showModal();
-      xiHistory(el('div','thread-insight','',dialog),ctx,key);
+      xiHistory(el('div','thread-insight','',dialog),ctx,key,null,rateFirst);
     }
-    const triggers=[bar.querySelector('[data-metric="turn"]'),bar.querySelector('[data-metric="context"]')];
+    const triggers=[bar.querySelector('[data-metric="turn"]'),bar.querySelector('[data-metric="context"]'),speed];
     for(const n of triggers){
-      n.onclick=detail;n.onkeydown=e=>{if(key&&['Enter',' '].includes(e.key)){e.preventDefault();detail()}};
+      n.onclick=()=>detail(n===speed);n.onkeydown=e=>{if(key&&['Enter',' '].includes(e.key)){e.preventDefault();detail(n===speed)}};
     }
     return {
       update(d,id) {
@@ -121,6 +121,7 @@ window.codexPlus.extension(ctx => {
           if(key)n.setAttribute('role','button');else n.removeAttribute('role');
           n.tabIndex=key?0:-1;
         }
+        if(dialog?.open&&key&&d?.ratePoint)dialog.querySelector('.thread-insight')?.appendRate?.(d.ratePoint);
         const [state,ms,out]=d?.live||[];
         const working=!!id&&state==='working';
         speed.hidden=elapsed.hidden=!working;
@@ -186,7 +187,7 @@ window.codexPlus.extension(ctx => {
       if(!usable(saved.at)||!Number.isSafeInteger(saved.total)||saved.total<0||
          !Array.isArray(saved.groups)||!saved.groups.every(group=>
            Array.isArray(group)&&typeof group[0]==='string'&&Array.isArray(group[3])&&
-           group[3].every(r=>Array.isArray(r)&&r.length===6&&typeof r[0]==='string'&&typeof r[1]==='string'
+           group[3].every(r=>Array.isArray(r)&&(r.length===6||r.length===10)&&typeof r[0]==='string'&&typeof r[1]==='string'
              &&r.slice(2).every(n=>Number.isSafeInteger(n)&&n>=0)))){
         ctx.storage?.remove(cacheName);return null;
       }

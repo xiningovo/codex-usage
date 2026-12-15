@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 import sqlite3
-from metrics import log_file,rows_from,_PHASE,_MARKS
+from metrics import inherited_output,log_file,rows_from,_PHASE,_MARKS
 
 def alias(tid):
     return sha256(('usage-v1:'+str(tid)).encode()).hexdigest()[:16]
@@ -39,6 +39,7 @@ def timeline(db,key,date=None):
         path=next((path for tid,path in c.execute('select id,rollout_path from threads') if alias(tid)==key),None)
     if path is None:raise ValueError('Unknown conversation')
     points=[];turns=[];total=0;turn=None;seen={};cut=False
+    speeds=[];output=0;previous=None
     marks=(*_MARKS,b'"compacted"',b'"context_compacted"')
     with rows_from(log_file(path)) as stream:
         for line in stream:
@@ -56,7 +57,7 @@ def timeline(db,key,date=None):
                 ts=int(moment.timestamp()*1000)
                 matched=date is None or str(moment.astimezone().date())==date
                 if kind=='task_started':
-                    start=ts;base=total
+                    start=ts;base=total;base_out=output;previous=None
                     turn=[start,None,None,None,None,'working']
                     if matched:turns.append(turn)
                     prior={k:v for k,v in seen.items() if 0<=ts-v[0]<=1800000}
@@ -81,8 +82,18 @@ def timeline(db,key,date=None):
                 if not isinstance(n,int) or n<total:continue
                 # Advance the high-water mark even on other dates. Split a
                 # crossing turn by the local date of each recorded increment.
+                if total==0 and turn is not None:
+                    base_out=inherited_output(info)
                 delta=n-total
                 total=n
+                value_out=(info.get('total_token_usage') or {}).get('output_tokens')
+                if isinstance(value_out,int) and value_out>output:
+                    output=value_out
+                    if turn is not None and ts>start and output>base_out:
+                        if matched:
+                            span=ts-previous[0] if previous and ts>previous[0] else None
+                            speeds.append([ts,start,output-base_out,span,output-previous[1] if span else None])
+                        previous=(ts,output)
                 if not matched:
                     cut=False
                     continue
@@ -104,5 +115,5 @@ def timeline(db,key,date=None):
                     cut=False
             except (ValueError,KeyError,TypeError,AttributeError,OverflowError):continue
     if date is not None:
-        return dict(turns=turns[::-1],points=points,count=len(turns))
-    return dict(turns=turns[-500:][::-1],points=points[-600:],count=len(turns))
+        return dict(turns=turns[::-1],points=points,count=len(turns),speeds=speeds[-600:])
+    return dict(turns=turns[-500:][::-1],points=points[-600:],count=len(turns),speeds=speeds[-600:])

@@ -19,7 +19,7 @@ def summary(db):
     groups = []
     for cwd, model, archived, child, by_day in records:
         rows = [[str(d) if d else '', m or model or '未知', v['msg'], v['tok']+v['missing'],
-                 v['known'], min(v['known'], v['hit'])] for (d, m), v in by_day.items()]
+                 v['known'], min(v['known'], v['hit']), v['out'], v['sample_out'], v['sample_ms'], v['samples']] for (d, m), v in by_day.items()]
         groups.append([projects[cwd], archived, child, rows])
     limits = []
     if limit:
@@ -69,6 +69,9 @@ def bar(db, target):
             if phase['state']!='working' or time.time()-stat.st_mtime<1800:
                 output['live']=[phase['state'],max(0,end-phase['start']),max(0,(all_use.get('output_tokens') or 0)-phase.get('priorOutput',0))]
                 sample=phase.get('sample')
+                stamp=sample[0] if sample else info.get('_sample_ms')
+                if stamp and stamp>phase['start'] and output['live'][2]>0:
+                    output['ratePoint']=[stamp,phase['start'],output['live'][2],*(sample[1:] if sample else [None,None])]
                 if phase['state']=='working' and sample and 0<=end-sample[0]<15000:
                     output['instant']=sample
         output.update(total=total-(count or 0)+n,

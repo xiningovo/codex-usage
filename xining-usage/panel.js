@@ -224,8 +224,7 @@ function xiDashboard(root,ctx,appearance,openDay){
   }
   const rank=[...models].filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
   if(tab===1){
-    if(!rank.length)el('p','','暂无记录',card);
-    for(const [m,t] of rank.slice(0,7)){const r=el('div','row','',card);el('b','',m,r).title=m;el('span','',compact(t)+'   ·   '+pct(tok?t/tok:null),r)}
+    xiModels(card,data,ctx,project,archive,cutoff,today,prefs,()=>render());
   }else{
     const grid=card.querySelector('.grid')||el('div','grid','',card);
     grid.replaceChildren();
