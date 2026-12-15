@@ -20,8 +20,30 @@ const xiTheme = `
  [data-level="4"]{--shade:light-dark(#3375bd,#6eacec);--ink:light-dark(#fff,#071c33)}
  [data-level="5"]{--shade:light-dark(#1c569f,#98d0ff);--ink:light-dark(#fff,#062342)}
  .day:hover:not(:disabled){outline:1px solid var(--accent);outline-offset:1px}
- .bar{display:flex;align-items:center;justify-content:center;gap:2px clamp(8px,2.5%,24px);flex-wrap:wrap;min-height:19px;color:var(--color-token-text-secondary,var(--muted));font-size:12px;line-height:18px}
- .metric{display:inline-flex;gap:5px;align-items:center;white-space:nowrap}
+ .bar{display:flex;align-items:center;justify-content:safe center;gap:clamp(9px,1.7%,16px);flex-wrap:nowrap;
+   width:100%;min-width:0;min-height:19px;padding:0 2px;white-space:nowrap;overflow-x:auto;overflow-y:hidden;
+   scrollbar-width:none;overscroll-behavior-x:contain;color:var(--color-token-text-secondary,var(--muted));font-size:12px;line-height:max(18px,1.2em)}
+ .bar>[data-metric]{flex:none}
+ .bar:focus-visible,.bar [role=button]:focus-visible{outline-offset:-2px}
+ .bar[data-scroll]{scroll-padding-inline:8px}
+ .bar[data-scroll]:focus-visible{outline:1px solid var(--accent)}
+ .metric{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+ .bar[data-fit]{gap:.66em}
+ .bar[data-fit] .metric{gap:3px}
+ .bar:is([data-fit=text],[data-fit=short]) .metric svg{display:none}
+ .bar[data-fit=short] .caption{display:none}
+ .bar[data-fit=short] .metric:before{content:attr(data-brief)}
+ .bar[data-fit=short] .ring{display:none}
+ .bar:is([data-fit=icons],[data-fit=mini]) .caption{display:none}
+ .bar:is([data-fit=mini],[data-fit=short]){gap:.5em}
+ .bar:is([data-fit=mini],[data-fit=short]) .metric{gap:2px}
+ .bar:is([data-fit=mini],[data-fit=short]) .metric b{display:none}
+ .bar:is([data-fit=mini],[data-fit=short]) .metric:after{content:attr(data-mini);font-weight:500}
+ .bar[data-fit=mini]:not([data-small]) .metric{font-size:max(10px,.94em)}
+ .bar[data-small]{gap:3.5px}
+ .bar[data-small] .metric{font-size:max(10px,.835em);gap:1px}
+ .bar[data-small] .metric :is(svg,.ring){width:11px;height:11px}
+ .bar[data-small] .rate{font-size:clamp(10px,.835em,13px);word-spacing:-.5px}
  .metric b{font-weight:500}
  .metric:hover{color:var(--color-token-text-primary,CanvasText)}
  .metric svg,.ring{width:13px;height:13px;flex:none}

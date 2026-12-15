@@ -47,6 +47,7 @@ function xiAppearance(ctx){
        n.style.order=s.order.indexOf(n.dataset.metric);
        n.toggleAttribute('data-off',s.hidden.includes(n.dataset.metric));
      }
+     bar.refit?.();
    }
  }
  function save(){

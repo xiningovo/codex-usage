@@ -77,11 +77,15 @@ export default function localUsage({dataDir} = {}) {
       return readHistory({id:key,detail:true,date});
     },
     async rendered({view, width, height, cached, contentMs, visibleMs, anchorMs, navigationMs, freshMs,
-                    rates,prebuilt,dispatchMs,clickSlotMs,clickAnchorMs,clickVisibleMs} = {}) {
+                    rates,items,lines,overflowPx,prebuilt,dispatchMs,clickSlotMs,clickAnchorMs,clickVisibleMs} = {}) {
       if (!dataDir || !['bar','dashboard','thread-bar','day-today','day-heat'].includes(view)
           || ![width,height].every(x=>Number.isInteger(x)&&x>0&&x<=32768)) return false;
       const record = {version, at:new Date().toISOString(), view, width, height};
-      if(view==='thread-bar'&&rates===true)record.rates=true;
+      if(view==='thread-bar'){
+        if(rates===true)record.rates=true;
+        if([items,lines,overflowPx].every(n=>Number.isInteger(n)&&n>=0)&&items<=7&&lines<=items&&overflowPx<32768)
+          Object.assign(record,{items,lines,overflowPx});
+      }
       if((view==='dashboard'||view.startsWith('day-')) && typeof cached==='boolean' &&
           [contentMs,visibleMs].every(n=>Number.isSafeInteger(n)&&n>=0)){
         Object.assign(record,{cached,contentMs,visibleMs});

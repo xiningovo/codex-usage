@@ -13,9 +13,10 @@ window.codexPlus.extension(ctx => {
     bar.setAttribute('aria-label','Token 用量');
     const labels=['累计','本对话','本轮','缓存命中','上下文'];
     const keys=['total','conversation','turn','cache','context'];
+    const brief=['累计','对话','本轮','命中','上下文'];
     const fields=keys.map((key,i)=>{
       const metric=el('span','metric','',bar);
-      metric.dataset.metric=key;
+      metric.dataset.metric=key;metric.dataset.brief=brief[i];
       if(icons[key]){
         const ns='http://www.w3.org/2000/svg';
         const svg=document.createElementNS(ns,'svg'), path=document.createElementNS(ns,'path');
@@ -24,9 +25,11 @@ window.codexPlus.extension(ctx => {
           svg.setAttribute(name,value);
         path.setAttribute('d',icons[key]);svg.appendChild(path);metric.appendChild(svg);
       } else el('i','ring','',metric);
-      el('span','',labels[i],metric);
+      el('span','caption',labels[i],metric);
       const value=el('b','','—',metric);
-      return (short,detail)=>{
+      return (short,detail,number)=>{
+        const mini=number==null?'—':i<3?dailyNumber.format(number):short;
+        if(metric.dataset.mini!==mini)metric.dataset.mini=mini;
         if(value.textContent!==short)value.textContent=short;
         metric.title=detail;metric.setAttribute('aria-label',detail);
       };
@@ -36,6 +39,53 @@ window.codexPlus.extension(ctx => {
     speed.dataset.metric='speed';elapsed.dataset.metric='elapsed';
     mean.title='本轮累计输出 Token ÷ 已用时间，含工具调用和等待时间';
     elapsed.title='本轮耗时';
+    // Fit the actual visible fields, including custom order and type size.
+    // Use a single row from the first paint. Keep the two speeds together.
+    let frame=0,lastWidth=-1,signature='',disposed=false,autoPosition=0;
+    function fit(){
+      if(disposed||!bar.isConnected||!bar.clientWidth)return;
+      const width=bar.clientWidth,wasScrolling=bar.hasAttribute('data-scroll');
+      const oldPosition=bar.scrollLeft;
+      const expected=Math.min(autoPosition,Math.max(0,bar.scrollWidth-width));
+      const resized=width!==lastWidth;
+      lastWidth=width;
+      delete bar.dataset.fit;
+      bar.removeAttribute('data-small');
+      for(const mode of ['tight','text','short','icons','mini']){
+        if(bar.scrollWidth<=width)break;
+        bar.dataset.fit=mode;
+      }
+      if(bar.scrollWidth>width)bar.setAttribute('data-small','');
+      const scroll=bar.scrollWidth>width;
+      bar.toggleAttribute('data-scroll',scroll);
+      if(scroll){
+        bar.tabIndex=0;
+        bar.setAttribute('aria-label','Token 用量，可左右滚动');
+        bar.scrollLeft=oldPosition;
+        // Keep both rates in view, unless the user scrolled to other fields.
+        if((resized||!wasScrolling||Math.abs(expected-oldPosition)<1)&&speed.offsetWidth){
+          const b=bar.getBoundingClientRect(),s=speed.getBoundingClientRect();
+          if(s.right>b.right-4){
+            const tail=bar.scrollWidth-width-bar.scrollLeft;
+            bar.scrollLeft+=tail<=s.left-b.left-2?tail:s.right-b.right+5;
+          }
+          else if(s.left<b.left+4)bar.scrollLeft+=s.left-b.left-5;
+          autoPosition=bar.scrollLeft;
+        }
+      }else{
+        bar.removeAttribute('tabindex');
+        bar.setAttribute('aria-label','Token 用量');
+      }
+    }
+    function scheduleFit(){
+      if(!frame&&!disposed&&typeof requestAnimationFrame==='function')
+        frame=requestAnimationFrame(()=>{frame=0;fit()});
+    }
+    bar.refit=scheduleFit;
+    const resize=typeof ResizeObserver==='function'?new ResizeObserver(entries=>{
+      if(entries[0]&&bar.clientWidth!==lastWidth)fit();
+    }):null;
+    resize?.observe(bar);
     let key='',dialog;
     function detail(){
       if(!key||dialog?.open)return;
@@ -72,15 +122,18 @@ window.codexPlus.extension(ctx => {
         }
         const [n,turn,cache,used,cap,inputs,cached,outputs]=d?.selected || (id || !d?[]:[0,0]);
         const fraction=cap && used!=null ? used/cap : null;
-        fields[0](compact(d?.total),'本机累计 '+exact(d?.total)+' Token（含归档和子代理）');
-        fields[1](compact(n),'本对话 '+exact(n)+' Token · 输入 '+exact(inputs)+' · 输出 '+exact(outputs));
-        fields[2](compact(turn),'本轮累计 '+exact(turn)+' Token'+(key?' · 点击查看单轮历史':''));
-        fields[3](pct(cache),'本对话缓存命中 '+exact(cached)+' / '+exact(inputs)+' 输入 Token');
-        fields[4](pct(fraction),'上下文估算 '+exact(used)+' / '+exact(cap)+' Token'+(key?' · 点击查看曲线':''));
+        fields[0](compact(d?.total),'本机累计 '+exact(d?.total)+' Token（含归档和子代理）',d?.total);
+        fields[1](compact(n),'本对话 '+exact(n)+' Token · 输入 '+exact(inputs)+' · 输出 '+exact(outputs),n);
+        fields[2](compact(turn),'本轮累计 '+exact(turn)+' Token'+(key?' · 点击查看单轮历史':''),turn);
+        fields[3](pct(cache),'本对话缓存命中 '+exact(cached)+' / '+exact(inputs)+' 输入 Token',cache);
+        fields[4](pct(fraction),'上下文估算 '+exact(used)+' / '+exact(cap)+' Token'+(key?' · 点击查看曲线':''),fraction);
         bar.querySelector('.ring').style.setProperty('--arc',Math.max(0,Math.min(100,(fraction||0)*100))+'%');
         if(!d)bar.setAttribute('data-stale','');else bar.removeAttribute('data-stale');
+        // Tabular numerals have equal widths. Remeasure only on format changes.
+        const shape=[...bar.children].map(n=>n.hidden?'':n.textContent+'|'+(n.dataset.mini||'')).join('/').replace(/\d/g,'0');
+        if(shape!==signature){signature=shape;scheduleFit()}
       },
-      dispose(){dialog?.close?.();bar.remove()}
+      dispose(){disposed=true;resize?.disconnect();if(frame)globalThis.cancelAnimationFrame?.(frame);dialog?.close?.();bar.remove()}
     };
   }
   const clock=()=>globalThis.performance?.now?.()??Date.now();
@@ -229,9 +282,16 @@ window.codexPlus.extension(ctx => {
         }
       }
       const timing=v.home&&v.first?{...v.first}:{};
+      if(name==='thread-bar'){
+        const items=Array.from(element.querySelectorAll('[data-metric]'),n=>n.getBoundingClientRect()).filter(b=>b.width>0);
+        timing.items=items.length;
+        timing.lines=new Set(items.map(b=>Math.round((b.top+b.bottom)/2))).size;
+        timing.overflowPx=Math.max(0,element.scrollWidth-element.clientWidth);
+      }
       if(checkRates&&['.average','.instant'].every(selector=>{
         const rate=element.querySelector(selector);
-        return rate&&/\d/.test(rate.textContent)&&rate.getBoundingClientRect().width>0;
+        const b=rate?.getBoundingClientRect();
+        return b?.width>0&&/\d/.test(rate.textContent)&&b.left>=box.left-.5&&b.right<=box.right+.5;
       })){v.ratesSeen=true;timing.rates=true}
       ctx.backend.call('rendered',{view:name,width:Math.round(box.width),height:Math.round(box.height),...timing})
         .then(ok=>{if(!ok)v.seen=''}).catch(()=>{v.seen=''});
