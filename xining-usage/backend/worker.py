@@ -68,6 +68,9 @@ def bar(db, target):
             end=phase['at'] if phase['state']!='working' else int(time.time()*1000)
             if phase['state']!='working' or time.time()-stat.st_mtime<1800:
                 output['live']=[phase['state'],max(0,end-phase['start']),max(0,(all_use.get('output_tokens') or 0)-phase.get('priorOutput',0))]
+                sample=phase.get('sample')
+                if phase['state']=='working' and sample and 0<=end-sample[0]<15000:
+                    output['instant']=sample
         output.update(total=total-(count or 0)+n,
                       selected=[n,max(0,n-prior),ratio,used,info.get('model_context_window'),
                                 inputs,cached,all_use.get('output_tokens')])
@@ -81,7 +84,7 @@ def request(arg):
         raise ValueError()
     db = max(home.glob('state_*.sqlite'), key=lambda p:p.stat().st_mtime)
     if arg.get('detail') and re.fullmatch('[a-f0-9]{16}',target):
-        return timeline(db,target)
+        return timeline(db,target,arg.get('date'))
     if arg.get('home') is True and not target:
         return dict(summary(db), selected=None)
     return bar(db,target)

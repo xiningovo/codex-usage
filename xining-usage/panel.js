@@ -9,7 +9,7 @@ const compact=n=>n==null?'—':shortNumber.format(n);
 const pct=n=>n==null?'—':(n*100).toFixed(1)+'%';
 const exact=n=>n==null?'—':fullNumber.format(n);
  const day=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-function xiDashboard(root,ctx,appearance){
+function xiDashboard(root,ctx,appearance,openDay){
  const prefs={period:'month',offset:0,rank:0,detail:null};
  const card=el('article','','',root);
  card.setAttribute('aria-label','本机用量统计');
@@ -143,7 +143,9 @@ function xiDashboard(root,ctx,appearance){
      el('span','day-amount',dailyNumber.format(t),cell);
      if(span===7)el('span','day-tiny',tinyNumber.format(t),cell);
    }
-   cell.onmouseenter=cell.onfocus=cell.onclick=()=>show(cell);
+   cell.onmouseenter=cell.onfocus=()=>show(cell);
+   cell.setAttribute('aria-haspopup','dialog');
+   cell.onclick=()=>{hide();openDay?.(root.getRootNode(),{date:k,project,archive,data,cell})};
    cell.onblur=cell.onmouseleave=hide;
    cell.onkeydown=e=>{
     if(e.key==='Escape'){hide();return}

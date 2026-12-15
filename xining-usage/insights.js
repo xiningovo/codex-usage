@@ -135,12 +135,25 @@ function xiCurve(parent,points){
  const last=cuts.at(-1);
  el('small','',last?'最近一次压缩前后 '+exact(points[last-1][1])+' → '+exact(points[last][1])+' Token':'上下文占用估算 · 按采样先后排列',parent);
 }
-async function xiHistory(parent,ctx,key){
+async function xiHistory(parent,ctx,key,date){
  parent.textContent='正在读取本机记录…';
  try{
-   const {turns,points,count}=await ctx.backend.call('history',{key},{timeout:12000});
+   const {turns,points,count}=await ctx.backend.call('history',{key,date},{timeout:12000});
    parent.replaceChildren();
    xiCurve(parent,points);
+   if(date){
+     el('div','report-note',count+' 条记录 · 仅计当天新增 Token，开始时间和耗时按整轮显示。',parent);
+     const draw=(values,heading=false)=>{
+       const r=el('div','turn-row'+(heading?' turn-head':''),'',parent);
+       for(const v of values)el('span','',v,r).title=v;
+     };
+     draw(['开始时间','整轮耗时','当日 Token'],true);
+     for(const [at,ms,tok,,,state] of turns){
+       const time=new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+       draw([time+(state==='interrupted'?' · 中止':''),state==='unassigned'?'未归属':ms==null?'未结束':xiElapsed(ms/1000),exact(tok)]);
+     }
+     return;
+   }
    const summary=el('div','report-note','最近 '+points.length+' 个上下文采样 · 共 '+count+' 轮，显示最近 '+turns.length+' 轮。额度为账户快照下降的百分点，可能包含并行任务。缺少记录或跨周期显示 —。',parent);
    summary.title='时间与用量来自本机日志';
    const columns=['开始时间','耗时','Token','5 小时','每周'];

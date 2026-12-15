@@ -3,7 +3,7 @@ const xiPalette={
  sky:['星空','#10192f','#edf1ff','#9ebcff'],aurora:['极光','#0c2229','#e4faf6','#64dfcd'],
  blossom:['樱花','#fff1f6','#522e43','#bb4173'],black:['纯黑','#000000','#fafafa','#cacaca']
 };
-const xiItems={total:'累计',conversation:'本对话',turn:'本轮',cache:'缓存命中',context:'上下文',speed:'输出速度',elapsed:'耗时'};
+const xiItems={total:'累计',conversation:'本对话',turn:'本轮',cache:'缓存命中',context:'上下文',speed:'平均与瞬时速度',elapsed:'耗时'};
 function xiAppearance(ctx){
  const defaults=()=>({theme:'native',animation:'off',opacity:100,blur:0,radius:12,font:12,color:'',
    order:Object.keys(xiItems),hidden:[]});
@@ -14,10 +14,16 @@ function xiAppearance(ctx){
       Array.isArray(value.order)&&[...new Set(value.order)].sort().join()===Object.keys(xiItems).sort().join())s={...s,...value};
  }catch{}
  const attached=new Set();
+ function palette(host){
+   const [,bg,fg,accent]=xiPalette[s.theme];
+   for(const [name,v] of Object.entries({'--base':bg,'--accent':accent,'color':fg,'--glass':s.opacity+'%','--blur':s.blur+'px','--curve':s.radius+'px'}))
+     if(v)host.style.setProperty(name,v);else host.style.removeProperty(name);
+   host.style.colorScheme=['ice','blossom'].includes(s.theme)?'light':['sky','aurora','black'].includes(s.theme)?'dark':'';
+   host.dataset.palette=s.theme;
+ }
  function style(root){
    const host=root.host,frame=root.querySelector('.frame'),bar=root.querySelector('.bar');
    if(!host)return;
-   const [,bg,fg,accent]=xiPalette[s.theme];
    if(frame){
      let layer=root.querySelector('.ambience');
      if(!layer){
@@ -33,10 +39,7 @@ function xiAppearance(ctx){
          particle.style.setProperty('--scale',String(.55+i%5*.21));
        }
      }
-     for(const [name,v] of Object.entries({'--base':bg,'--accent':accent,'color':fg,'--glass':s.opacity+'%','--blur':s.blur+'px','--curve':s.radius+'px'}))
-       if(v)host.style.setProperty(name,v);else host.style.removeProperty(name);
-     host.style.colorScheme=['ice','blossom'].includes(s.theme)?'light':['sky','aurora','black'].includes(s.theme)?'dark':'';
-     host.dataset.palette=s.theme;
+     palette(host);
    }
    if(bar){
      bar.style.fontSize=s.font+'px';bar.style.color=s.color||'';
@@ -92,7 +95,7 @@ function xiAppearance(ctx){
    }
    xiBtn(section,'恢复默认外观',()=>{s=defaults();save();redraw()});
  }
- return {settings,style,attach(root){attached.add(root);style(root)},detach(root){attached.delete(root)}};
+ return {settings,style,palette,attach(root){attached.add(root);style(root)},detach(root){attached.delete(root)}};
 }
 const xiAdditionalTheme=`
  :host([data-palette]){position:relative;isolation:isolate;overflow:visible}
@@ -118,7 +121,7 @@ const xiAdditionalTheme=`
  @keyframes xi-stars{0%,50%,100%{opacity:.2}25%,75%{opacity:1;transform:scale(1.5)}}
  @media(prefers-reduced-motion:reduce){.ambience i{animation:none}}
  .bar [data-off]{display:none}.bar [role=button]{cursor:pointer}.bar [role=button]:hover{text-decoration:underline}
- .bar .rate{color:var(--color-token-text-secondary,inherit);font-size:.94em}
+ .bar .rate{white-space:nowrap;color:var(--color-token-text-secondary,inherit);font-size:.94em}
  .insight-dialog{width:min(530px,90vw);max-height:75vh;color:inherit;background:var(--base);border:1px solid var(--line);padding:16px;overscroll-behavior:contain;overflow:auto}
  .insight-dialog::backdrop{background:#05091d50}
  .custom-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(176px,1fr));gap:6px 14px}

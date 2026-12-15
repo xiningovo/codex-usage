@@ -22,7 +22,9 @@ def _read_marker(line):
         p=e['payload']
         kind=p.get('type')
         if kind=='token_count':
-            return kind,p.get('info')
+            info=p.get('info')
+            if info:info['_sample_ms']=int(datetime.fromisoformat(e['timestamp']).timestamp()*1000)
+            return kind,info
         if kind in _PHASE:
             return kind,dict(state=_PHASE[kind],at=int(datetime.fromisoformat(e['timestamp']).timestamp()*1000))
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError):pass
@@ -47,6 +49,15 @@ def usage(path,size,mtime):
                     if kind=='task_complete':end=value['at']
         if end and phase:phase['lastComplete']=end
         return latest,prior or 0,phase
+    samples=[]
+    def finish(previous):
+        # Walk back to the first occurrence of each output count: repeated
+        # quota-only records must never increase the apparent decoding speed.
+        if phase and len(samples)==2 and samples[-1][1]>phase.get('priorOutput',0):
+            (end,n),(begin,b)=samples
+            if end>begin>=phase.get('start',0) and n>b:
+                phase['sample']=[end,end-begin,n-b]
+        return latest,previous,phase
     with open(path,'rb') as f:
         buf=b''
         while size:
@@ -68,9 +79,13 @@ def usage(path,size,mtime):
                         prior=value['total_token_usage']['total_tokens']
                         phase['priorOutput']=value['total_token_usage'].get('output_tokens',0)
                         if latest is None:latest=value
-                        return latest,prior,phase
+                        return finish(prior)
                     if latest is None:latest=value
-    return latest,0,phase
+                    count=value['total_token_usage'].get('output_tokens')
+                    if isinstance(count,int) and count>0:
+                        if samples and samples[-1][1]==count:samples[-1][0]=value['_sample_ms']
+                        elif len(samples)<2:samples.append([value['_sample_ms'],count])
+    return finish(0)
 
 
 def valid_log(path):

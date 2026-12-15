@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 import sqlite3
-from metrics import log_file,rows_from,_PHASE
+from metrics import log_file,rows_from,_PHASE,_MARKS
 
 def alias(tid):
     return sha256(('usage-v1:'+str(tid)).encode()).hexdigest()[:16]
@@ -32,15 +32,19 @@ def difference(baseline,last,when):
         return None
     return round(last[1]-baseline[1],3)
 
-def timeline(db,key):
+def timeline(db,key,date=None):
+    if date is not None and datetime.strptime(date,'%Y-%m-%d').date().isoformat()!=date:
+        raise ValueError('Invalid day')
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=1)) as c:
         path=next((path for tid,path in c.execute('select id,rollout_path from threads') if alias(tid)==key),None)
     if path is None:raise ValueError('Unknown conversation')
     points=[];turns=[];total=0;turn=None;seen={};cut=False
+    marks=(*_MARKS,b'"compacted"',b'"context_compacted"')
     with rows_from(log_file(path)) as stream:
         for line in stream:
             head=line[:256]
             if b'"event_msg"' not in head and b'"compacted"' not in head:continue
+            if not any(mark in head for mark in marks):continue
             try:
                 e=json.loads(line)
                 p=e.get('payload') or {};kind=p.get('type')
@@ -48,11 +52,13 @@ def timeline(db,key):
                     cut=True
                     continue
                 if e['type']!='event_msg':continue
-                ts=int(datetime.fromisoformat(e['timestamp']).timestamp()*1000)
+                moment=datetime.fromisoformat(e['timestamp'])
+                ts=int(moment.timestamp()*1000)
+                matched=date is None or str(moment.astimezone().date())==date
                 if kind=='task_started':
                     start=ts;base=total
                     turn=[start,None,None,None,None,'working']
-                    turns.append(turn)
+                    if matched:turns.append(turn)
                     prior={k:v for k,v in seen.items() if 0<=ts-v[0]<=1800000}
                     first={};latest={}
                 elif kind in _PHASE and turn is not None:
@@ -73,8 +79,20 @@ def timeline(db,key):
                 info=p.get('info') or {}
                 n=(info.get('total_token_usage') or {}).get('total_tokens')
                 if not isinstance(n,int) or n<total:continue
+                # Advance the high-water mark even on other dates. Split a
+                # crossing turn by the local date of each recorded increment.
+                delta=n-total
                 total=n
-                if turn is not None:turn[2]=total-base
+                if not matched:
+                    cut=False
+                    continue
+                if date is not None:
+                    if turn is None:
+                        if delta:turns.append([ts,None,delta,None,None,'unassigned'])
+                    elif delta:
+                        if not turns or turns[-1] is not turn:turns.append(turn)
+                        turn[2]=(turn[2] or 0)+delta
+                elif turn is not None:turn[2]=total-base
                 value=info.get('last_token_usage') or {}
                 used=value.get('total_tokens')
                 if used is not None and info.get('last_usage_includes_reasoning') is False:
@@ -85,4 +103,6 @@ def timeline(db,key):
                         points.append([ts,used,cap,cut])
                     cut=False
             except (ValueError,KeyError,TypeError,AttributeError,OverflowError):continue
+    if date is not None:
+        return dict(turns=turns[::-1],points=points,count=len(turns))
     return dict(turns=turns[-500:][::-1],points=points[-600:],count=len(turns))

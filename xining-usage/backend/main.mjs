@@ -52,7 +52,7 @@ function createReader() {
     });
     return proc;
   }
-  return async function read({id = '', home = false, detail=false} = {}) {
+  return async function read({id = '', home = false, detail=false,date} = {}) {
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{0,100}$/.test(id) || queue.length >= 6)
         throw new Error('无效的用量请求');
       clearTimeout(idle);
@@ -60,7 +60,7 @@ function createReader() {
       return new Promise((resolve,reject) => {
         const timer = setTimeout(() => {end(proc); proc.kill();}, 16000);
         queue.push({resolve,reject,timer});
-        proc.stdin.write(JSON.stringify({id,home:!!home && !id,detail:detail===true})+'\n');
+        proc.stdin.write(JSON.stringify({id,home:!!home && !id,detail:detail===true,date})+'\n');
       });
   };
 }
@@ -71,16 +71,18 @@ export default function localUsage({dataDir} = {}) {
   let summary = null;
   return {
     async saveReport(args){return exportReport(args)},
-    async history({key}={}){
+    async history({key,date}={}){
       if(!/^[a-f0-9]{16}$/.test(key))throw Error('无效对话');
-      return readHistory({id:key,detail:true});
+      if(date!=null&&(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)))throw Error('无效日期');
+      return readHistory({id:key,detail:true,date});
     },
     async rendered({view, width, height, cached, contentMs, visibleMs, anchorMs, navigationMs, freshMs,
-                    prebuilt,dispatchMs,clickSlotMs,clickAnchorMs,clickVisibleMs} = {}) {
-      if (!dataDir || !['bar','dashboard','thread-bar'].includes(view)
+                    rates,prebuilt,dispatchMs,clickSlotMs,clickAnchorMs,clickVisibleMs} = {}) {
+      if (!dataDir || !['bar','dashboard','thread-bar','day-today','day-heat'].includes(view)
           || ![width,height].every(x=>Number.isInteger(x)&&x>0&&x<=32768)) return false;
       const record = {version, at:new Date().toISOString(), view, width, height};
-      if(view==='dashboard' && typeof cached==='boolean' &&
+      if(view==='thread-bar'&&rates===true)record.rates=true;
+      if((view==='dashboard'||view.startsWith('day-')) && typeof cached==='boolean' &&
           [contentMs,visibleMs].every(n=>Number.isSafeInteger(n)&&n>=0)){
         Object.assign(record,{cached,contentMs,visibleMs});
         if(typeof prebuilt==='boolean')record.prebuilt=prebuilt;

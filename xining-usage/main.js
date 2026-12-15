@@ -32,8 +32,9 @@ window.codexPlus.extension(ctx => {
       };
     });
     const speed=el('span','rate','',bar),elapsed=el('span','rate','',bar);
+    const mean=el('span','average','',speed),instant=el('span','instant','',speed);
     speed.dataset.metric='speed';elapsed.dataset.metric='elapsed';
-    speed.title='本轮累计输出 Token ÷ 已用时间，含工具调用和等待时间';
+    mean.title='本轮累计输出 Token ÷ 已用时间，含工具调用和等待时间';
     elapsed.title='本轮耗时';
     let key='',dialog;
     function detail(){
@@ -62,7 +63,11 @@ window.codexPlus.extension(ctx => {
         const working=!!id&&state==='working';
         speed.hidden=elapsed.hidden=!working;
         if(working){
-          speed.textContent=ms>0&&out>0?(1000*out/ms).toFixed(1)+' tok/s':'等待输出';
+          mean.textContent='平均 '+(ms>0&&out>0?(1000*out/ms).toFixed(1):'—')+' · ';
+          const [at,interval,count]=d.instant||[];
+          const recent=interval>0&&count>0&&at<=Date.now()&&Date.now()-at<15000;
+          instant.textContent='瞬时 '+(recent?(1000*count/interval).toFixed(1):'—')+' tok/s';
+          instant.title=recent?'最近两次输出采样相隔 '+(interval/1000).toFixed(2)+' 秒，新增 '+exact(count)+' Token。含工具等待，非逐字流速。':'等待本轮两次输出采样，超过 15 秒无新采样时暂停显示';
           elapsed.textContent=xiElapsed(ms/1000);
         }
         const [n,turn,cache,used,cap,inputs,cached,outputs]=d?.selected || (id || !d?[]:[0,0]);
@@ -141,6 +146,8 @@ window.codexPlus.extension(ctx => {
     return saved;
   }
   const cached=()=>saved&&usable(saved.at)?saved:null;
+  const details=xiDayDetails(ctx,appearance,cached,loadHome);
+  const openDay=(root,options)=>details.open(root,options);
   // Build at most one detached overview while the user is in a conversation.
   let prepared=null, idleTask=null;
   function shell(home){
@@ -148,9 +155,9 @@ window.codexPlus.extension(ctx => {
     host.className='xining-usage';
     host.setAttribute('data-codex-plus-ext','xining-usage');
     const root=host.attachShadow({mode:'open'});
-    el('style','',xiTheme+xiAdditionalTheme,root);
+    el('style','',xiTheme+xiAdditionalTheme+xiDayCss,root);
     const frame=home?el('div','frame','',root):null;
-    const ui=home?xiDashboard(frame,ctx,appearance):status(root);
+    const ui=home?xiDashboard(frame,ctx,appearance,openDay):status(root);
     appearance.style(root);
     return {host,root,frame,ui};
   }
@@ -185,7 +192,7 @@ window.codexPlus.extension(ctx => {
       if(v.home && !v.repaired){
         v.repaired=true;
         v.ui.dispose();
-        v.ui=xiDashboard(v.frame,ctx,appearance);
+        v.ui=xiDashboard(v.frame,ctx,appearance,openDay);
         try{v.ui.update(data,id,preview)}catch{v.ui.update(null)}
       }
       return;
@@ -197,8 +204,10 @@ window.codexPlus.extension(ctx => {
       if(!v.first)v.first={cached:preview,contentMs:elapsed,...v.anchor};
       if(!preview&&v.first.freshMs==null)v.first.freshMs=elapsed;
     }
+    const rates=!!id&&data.live?.[0]==='working'&&data.instant?.[2]>0&&data.live[2]>0;
     const phase=()=>v.home && v.first?.freshMs!=null ? 'dashboard-updated' : name;
-    if(v.seen===phase()||v.waiting||(id&&!data.selected))return;
+    const checkRates=rates&&!v.ratesSeen&&!v.root.querySelector('[data-metric="speed"][data-off]');
+    if((v.seen===phase()&&!checkRates)||v.waiting||(id&&!data.selected))return;
     v.waiting=true;
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       v.waiting=false;
@@ -220,6 +229,10 @@ window.codexPlus.extension(ctx => {
         }
       }
       const timing=v.home&&v.first?{...v.first}:{};
+      if(checkRates&&['.average','.instant'].every(selector=>{
+        const rate=element.querySelector(selector);
+        return rate&&/\d/.test(rate.textContent)&&rate.getBoundingClientRect().width>0;
+      })){v.ratesSeen=true;timing.rates=true}
       ctx.backend.call('rendered',{view:name,width:Math.round(box.width),height:Math.round(box.height),...timing})
         .then(ok=>{if(!ok)v.seen=''}).catch(()=>{v.seen=''});
     }));
@@ -247,9 +260,11 @@ window.codexPlus.extension(ctx => {
       const value=remember(result);
       dueHome=Date.now()+15000;retryHome=0;
       for(const v of views)if(inHome(v))paint(v,value);
+      details.refresh(value);
       prepare();
     }).catch(()=>{
       if(ctx.disposed||homeJob!==job)return;
+      details.refresh(null);
       const delay=retryDelay(retryHome++);
       dueHome=Date.now()+delay;
       preheatAt=Date.now()+5000;
@@ -374,6 +389,7 @@ window.codexPlus.extension(ctx => {
     schedule();
     return ()=>{
       placementObserver?.disconnect();
+      details.detach(root);
       appearance.detach(root);views.delete(v);v.ui.dispose();host.remove();
       if(!views.size){activeId=null;barJob=null;barData=null;repairAt=0}
       schedule();
@@ -477,9 +493,16 @@ window.codexPlus.extension(ctx => {
       return {...rollup,limits:rollup.limits.map(r=>r.slice())};
     }
   });
+  ctx.provide?.('xiningUsageDetailsV1',{
+    isOpen:()=>details.visible(),
+    openToday(){
+      const active=[...views].find(v=>alive(v)&&!v.home)||[...views].find(alive);
+      return !!active&&!ctx.disposed&&details.open(active.root);
+    }
+  });
   if(canObserveTree)ctx.effect(watchComposers);
   ctx.listen(document,'click',onNewChat,{capture:true,passive:true});
-  ctx.effect?.(()=>()=>{idleTask?.();idleTask=null;dropPrepared();pendingClick=null});
+  ctx.effect?.(()=>()=>{details.detach();idleTask?.();idleTask=null;dropPrepared();pendingClick=null});
   ctx.onScan(()=>schedule(),{phase:'light'});
   const wake=()=>{if(document.hidden)pendingClick=null;repairAt=0;schedule(true)};
   ctx.listen(document,'visibilitychange',wake);
