@@ -177,7 +177,7 @@ window.codexPlus.extension(ctx => {
     try{return String(ctx.currentSessionId()||'')}catch{return ''}
   }
   const idFor=v=>inHome(v)?'':session();
-  const cacheName='overview-v1';
+  const cacheName='overview-v2';
   const usable=t=>Number.isFinite(t)&&Date.now()>=t&&Date.now()-t<21600000&&day(new Date(t))===day(new Date());
   let saved=null,lastWrite=0;
   function fromStorage(){

@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime,date
 import os, sqlite3, json, io
 import zstandard as zstd
+from segments import events as segment_events, header, lineage, inherited, FIELDS
 home=Path(os.getenv('CODEX_HOME') or (Path.home()/'.codex')).resolve()
 _PHASE={'task_started':'working','task_complete':'complete','turn_aborted':'interrupted',
         'task_aborted':'interrupted','task_failed':'interrupted','turn_failed':'interrupted'}
@@ -41,6 +42,8 @@ def inherited_output(info):
 def usage(path,size,mtime):
     latest=prior=phase=None
     start=False
+    continued=bool(header(path,size,mtime)[2])
+    first=None
     if Path(path).suffix=='.zst':
         end=None
         with rows_from(path) as stream:
@@ -50,7 +53,11 @@ def usage(path,size,mtime):
                 kind,value=marker
                 if kind=='task_started' and latest:
                     prior=latest['total_token_usage']['total_tokens']
-                if kind=='token_count' and value:latest=value
+                if kind=='token_count' and value:
+                    if continued and first is None:
+                        first=value
+                        prior=inherited(value)[0]
+                    latest=value
                 elif kind in _PHASE:
                     phase=value
                     if kind=='task_complete':end=value['at']
@@ -88,13 +95,14 @@ def usage(path,size,mtime):
                         if latest is None:latest=value
                         return finish(prior)
                     if latest is None:latest=value
+                    first=value
                     initial_output=inherited_output(value)
                     count=value['total_token_usage'].get('output_tokens')
                     if isinstance(count,int) and count>0:
                         if samples and samples[-1][1]==count:samples[-1][0]=value['_sample_ms']
                         elif len(samples)<2:samples.append([value['_sample_ms'],count])
     if phase and start:phase["priorOutput"]=initial_output
-    return finish(0)
+    return finish(inherited(first)[0] if continued and first else 0)
 
 
 def valid_log(path):
@@ -125,67 +133,70 @@ def rows_from(path):
         with io.BufferedReader(reader,buffer_size=256*1024) as stream:
             yield stream
 
-@lru_cache(180)
 def parse(path,size,mtime):
+    return parse_parts(lineage(Path(path)))[:4]
+
+@lru_cache(180)
+def parse_parts(parts):
     days=defaultdict(Counter);last=[0]*4;model=None;limits=None;activity=[];spans=[];start=None
     anchor=None
-    markers=(*_MARKS,b'"user_message"',b'"agent_message"',b'"turn_context"')
-    with rows_from(path) as f:
-        for row in f:
-            head=row[:256]
-            if not any(x in head for x in markers):continue
-            try:
-                e=json.loads(row);p=e['payload']
-                if e['type']=='turn_context':
-                    next_model=p.get('model')
-                    if model and next_model!=model:anchor=None
-                    model=next_model;continue
-                if e['type']!='event_msg':continue
-                moment=datetime.fromisoformat(e['timestamp']).astimezone()
-                d=moment.date()
-                if p['type']=='task_started':
-                    start=moment.timestamp();anchor=int(start*1000);continue
-                if p['type'] in _PHASE and p['type']!='task_complete':
-                    start=anchor=None;continue
-                if p['type']=='task_complete':
-                    end=moment.timestamp()
-                    if start is not None and 0<=end-start<7*86400:spans.append((start,end))
-                    start=anchor=None;continue
-                if p['type'] in ('user_message','agent_message'):
-                    days[d,model]['msg']+=1;continue
-                if p['type']!='token_count':continue
-                rate=p.get('rate_limits')
-                # Unrelated service events may carry two empty windows.
-                if isinstance(rate,dict) and rate.get('limit_id') in (None,'codex'):
-                    valid={}
-                    for slot in ('primary','secondary'):
-                        window=rate.get(slot)
-                        if not isinstance(window,dict):continue
-                        used=window.get('used_percent')
-                        if window.get('window_minutes') in (300,10080) and isinstance(used,(float,int)) and 0<=used<=100:
-                            valid[slot]=window
-                    if valid:limits=(e['timestamp'],valid)
-                info=p.get('info')
-                if not info:continue
-                a=info['total_token_usage']
-                vals=[a.get(i,0) or 0 for i in ('total_tokens','input_tokens','cached_input_tokens','output_tokens')]
-                if vals[0]>last[0]:
-                    activity.append((int(moment.timestamp()),vals[0]-last[0]))
-                    c=days[d,model]
-                    for key,v,b in zip(('tok','in','hit','out'),vals,last):c[key]+=max(0,v-b)
-                    if a.get('cached_input_tokens') is not None:
-                        c['known']+=max(0,vals[1]-last[1])
-                    output=vals[3]-last[3]-(inherited_output(info) if not last[0] else 0)
-                    if start is not None and output>0:
-                        ms=int(moment.timestamp()*1000)
-                        if anchor is not None and ms>anchor:
-                            c['sample_out']+=output
-                            c['sample_ms']+=ms-anchor
-                            c['samples']+=1
-                        anchor=ms
-                    last=vals
-            except (KeyError,ValueError,TypeError):continue
-    return dict(days),limits,tuple(activity),tuple(spans)
+    unknown=parts[0].continued
+    for e in segment_events(parts):
+        try:
+            p=e['payload']
+            if e['type']=='turn_context':
+                next_model=p.get('model')
+                if model and next_model!=model:anchor=None
+                model=next_model;continue
+            if e['type']!='event_msg':continue
+            moment=datetime.fromisoformat(e['timestamp']).astimezone()
+            d=moment.date()
+            if p['type']=='task_started':
+                start=moment.timestamp();anchor=int(start*1000);continue
+            if p['type'] in _PHASE and p['type']!='task_complete':
+                start=anchor=None;continue
+            if p['type']=='task_complete':
+                end=moment.timestamp()
+                if start is not None and 0<=end-start<7*86400:spans.append((start,end))
+                start=anchor=None;continue
+            if p['type'] in ('user_message','agent_message'):
+                days[d,model]['msg']+=1;continue
+            if p['type']!='token_count':continue
+            rate=p.get('rate_limits')
+            # Unrelated service events may carry two empty windows.
+            if isinstance(rate,dict) and rate.get('limit_id') in (None,'codex'):
+                valid={}
+                for slot in ('primary','secondary'):
+                    window=rate.get(slot)
+                    if not isinstance(window,dict):continue
+                    used=window.get('used_percent')
+                    if window.get('window_minutes') in (300,10080) and isinstance(used,(float,int)) and 0<=used<=100:
+                        valid[slot]=window
+                if valid:limits=(e['timestamp'],valid)
+            info=p.get('info')
+            if not info:continue
+            a=info['total_token_usage']
+            vals=[a.get(i,0) or 0 for i in FIELDS]
+            if unknown and vals[0]:
+                last=inherited(info)
+                unknown=False
+            if vals[0]>last[0]:
+                activity.append((int(moment.timestamp()),vals[0]-last[0]))
+                c=days[d,model]
+                for key,v,b in zip(('tok','in','hit','out'),vals,last):c[key]+=max(0,v-b)
+                if a.get('cached_input_tokens') is not None:
+                    c['known']+=max(0,vals[1]-last[1])
+                output=vals[3]-last[3]-(inherited_output(info) if not last[0] else 0)
+                if start is not None and output>0:
+                    ms=int(moment.timestamp()*1000)
+                    if anchor is not None and ms>anchor:
+                        c['sample_out']+=output
+                        c['sample_ms']+=ms-anchor
+                        c['samples']+=1
+                    anchor=ms
+                last=vals
+        except (KeyError,ValueError,TypeError):continue
+    return dict(days),limits,tuple(activity),tuple(spans),last[0]
 
 def scan(db,with_activity=False,extra=None):
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=1)) as c:
@@ -201,20 +212,37 @@ def scan(db,with_activity=False,extra=None):
         except (sqlite3.Error, ValueError):
             # A busy or migrated message index should not hide the token data.
             history.clear()
+    def messages(parts,tid):
+        if not parts:return history.get(tid)
+        counts=Counter()
+        for part in parts:
+            if part.key not in history:continue
+            if part.ordinal is None:
+                counts.update(history[part.key])
+                continue
+            # A superseded tail may contain messages that were retried.
+            try:
+                with closing(sqlite3.connect(index.as_uri()+'?mode=ro',uri=True,timeout=1)) as h:
+                    for day,n in h.execute("select date(created_at_ms/1000,'unixepoch','localtime'),count(*) from thread_items where thread_id=? and rollout_ordinal<? and item_type in ('userMessage','agentMessage') group by 1",(part.key,part.ordinal)):
+                        if day:counts[date.fromisoformat(day)]+=n
+            except (sqlite3.Error,ValueError):counts.update(history[part.key])
+        return counts or history.get(tid)
     for path,cwd,model,arch,src,tokens,tid,created in rows:
         if extra is not None:extra['ids'].append(tid)
+        parts=();latest=0
         try:
-            file=log_file(path)
-            s=file.stat();days,lim,activity,spans=parse(file,s.st_size,s.st_mtime_ns)
+            parts=lineage(log_file(path),tid)
+            days,lim,activity,spans,latest=parse_parts(parts)
             if extra is not None and 'subagent' not in (src or ''):extra['spans'].extend(spans)
             if with_activity:events.extend(activity)
         except (OSError,zstd.ZstdError):days,lim={},None
         days={k:Counter(v) for k,v in days.items()}
-        if tid in history:
+        counts=messages(parts,tid)
+        if counts:
             for vals in days.values():vals['msg']=0
-            for day,n in history[tid].items():days.setdefault((day,model),Counter())['msg']=n
+            for day,n in counts.items():days.setdefault((day,model),Counter())['msg']=n
         if not days:days[(datetime.fromtimestamp(created).date(),model)]=Counter()
-        missing=(tokens or 0)-sum(v['tok'] for v in days.values())
+        missing=max(tokens or 0,latest)-sum(v['tok'] for v in days.values())
         if missing>0:days.setdefault((None,model),Counter())['missing']=missing
         if lim and (not limits or lim[0]>limits[0]):limits=lim
         if days:records.append((cwd or '',model,arch,'subagent' in (src or ''),days))

@@ -2,7 +2,7 @@
 
 在输入框下方查看用量，打开新对话即可浏览本机历史统计。
 
-**v1.14.0** · [下载 xining-usage-1.14.0.zip](https://github.com/xiningovo/codex-usage/releases/download/v1.14.0/xining-usage-1.14.0.zip) · [更新日志](./CHANGELOG.md) · [使用说明](./xining-usage/README.md) · [SHA-256 校验值](./SHA256SUMS.txt)
+**v1.14.1** · [下载 xining-usage-1.14.1.zip](https://github.com/xiningovo/codex-usage/releases/download/v1.14.1/xining-usage-1.14.1.zip) · [更新日志](./CHANGELOG.md) · [使用说明](./xining-usage/README.md) · [SHA-256 校验值](./SHA256SUMS.txt)
 
 | 位置 | 显示内容 |
 | --- | --- |
@@ -16,7 +16,7 @@
 
 适用于 Windows x64。需要 Codex++（`>=2.9.12 <3`）、可从命令行运行的 Node.js，以及安装在 `%LOCALAPPDATA%\Programs\Python\Python311\python.exe` 的 64 位 Python 3.11。
 
-1. 在 Releases 下载 `xining-usage-1.14.0.zip`。安装包只包含这个插件，Codex++ 需单独安装。
+1. 在 Releases 下载 `xining-usage-1.14.1.zip`。安装包只包含这个插件，Codex++ 需单独安装。
 2. 把 ZIP 内的全部文件直接解压到 `%APPDATA%\Codex++\user_scripts\xining-usage\`。确认 `codexpp.json` 就在该目录下，避免多套一层文件夹。
 3. 打开 Codex++ 的「万物皆拓展 → 本地」，启用「用量 · 对话与日历」，回到 Codex 查看。
 
