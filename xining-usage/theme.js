@@ -24,6 +24,11 @@ const xiTheme = `
    width:100%;min-width:0;min-height:19px;padding:0 2px;white-space:nowrap;overflow-x:auto;overflow-y:hidden;
    scrollbar-width:none;overscroll-behavior-x:contain;color:var(--color-token-text-secondary,var(--muted));font-size:12px;line-height:max(18px,1.2em)}
  .bar>[data-metric]{flex:none}
+ .bar .speed-value{display:inline-block;width:4.55ch;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+ .bar[data-running] .metric b{min-width:7.2ch}
+ .bar[data-running] :is([data-metric=cache],[data-metric=context]) b{min-width:6ch}
+ .bar[data-running] [data-metric=elapsed]{min-width:4.5ch}
+ .bar[data-running]:is([data-fit=short],[data-fit=mini]) .metric:after{min-width:5.1ch;text-align:right}
  .bar:focus-visible,.bar [role=button]:focus-visible{outline-offset:-2px}
  .bar[data-scroll]{scroll-padding-inline:8px}
  .bar[data-scroll]:focus-visible{outline:1px solid var(--accent)}
@@ -40,9 +45,13 @@ const xiTheme = `
  .bar:is([data-fit=mini],[data-fit=short]) .metric b{display:none}
  .bar:is([data-fit=mini],[data-fit=short]) .metric:after{content:attr(data-mini);font-weight:500}
  .bar[data-fit=mini]:not([data-small]) .metric{font-size:max(10px,.94em)}
- .bar[data-small]{gap:3.5px}
+ .bar[data-small]{gap:3px}
+ .bar[data-running][data-small] [data-metric=elapsed]{min-width:0}
+ .bar[data-running][data-small] .metric:after{min-width:0}
+ .bar[data-small] .speed-value{width:4.5ch}
+ .bar[data-small] .rate{letter-spacing:-.15px}
  .bar[data-small] .metric{font-size:max(10px,.835em);gap:1px}
- .bar[data-small] .metric :is(svg,.ring){width:11px;height:11px}
+ .bar[data-small] .metric :is(svg,.ring){width:10px;height:10px}
  .bar[data-small] .rate{font-size:clamp(10px,.835em,13px);word-spacing:-.5px}
  .metric b{font-weight:500}
  .metric:hover{color:var(--color-token-text-primary,CanvasText)}

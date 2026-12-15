@@ -37,7 +37,19 @@ window.codexPlus.extension(ctx => {
     const speed=el('span','rate','',bar),elapsed=el('span','rate','',bar);
     const mean=el('span','average','',speed),instant=el('span','instant','',speed);
     speed.dataset.metric='speed';elapsed.dataset.metric='elapsed';
-    mean.title='本轮累计输出 Token ÷ 已用时间，含工具调用和等待时间';
+    function rateCell(parent,label,suffix){
+      parent.append(label+' ');
+      const value=el('span','speed-value','—',parent);
+      parent.append(suffix);
+      return (n,hint)=>{
+        const exactRate=n==null?'—':n.toFixed(1);
+        // Bound the visible string to 999.9 or a compact multiple. Keep precision in the tooltip.
+        const shown=Number(exactRate)>=1000?tinyNumber.format(n):exactRate;
+        if(value.textContent!==shown)value.textContent=shown;
+        parent.title=label+' '+exactRate+' tok/s · '+hint;
+      };
+    }
+    const averageRate=rateCell(mean,'平均',' · '),instantRate=rateCell(instant,'瞬时',' tok/s');
     elapsed.title='本轮耗时';
     // Fit the actual visible fields, including custom order and type size.
     // Use a single row from the first paint. Keep the two speeds together.
@@ -112,12 +124,12 @@ window.codexPlus.extension(ctx => {
         const [state,ms,out]=d?.live||[];
         const working=!!id&&state==='working';
         speed.hidden=elapsed.hidden=!working;
+        bar.toggleAttribute('data-running',working);
         if(working){
-          mean.textContent='平均 '+(ms>0&&out>0?(1000*out/ms).toFixed(1):'—')+' · ';
+          averageRate(ms>0&&out>0?1000*out/ms:null,'本轮累计输出 Token ÷ 已用时间，含工具调用和等待时间');
           const [at,interval,count]=d.instant||[];
           const recent=interval>0&&count>0&&at<=Date.now()&&Date.now()-at<15000;
-          instant.textContent='瞬时 '+(recent?(1000*count/interval).toFixed(1):'—')+' tok/s';
-          instant.title=recent?'最近两次输出采样相隔 '+(interval/1000).toFixed(2)+' 秒，新增 '+exact(count)+' Token。含工具等待，非逐字流速。':'等待本轮两次输出采样，超过 15 秒无新采样时暂停显示';
+          instantRate(recent?1000*count/interval:null,recent?'最近两次输出采样相隔 '+(interval/1000).toFixed(2)+' 秒，新增 '+exact(count)+' Token。含工具等待，非逐字流速。':'等待本轮两次输出采样，超过 15 秒无新采样时暂停显示');
           elapsed.textContent=xiElapsed(ms/1000);
         }
         const [n,turn,cache,used,cap,inputs,cached,outputs]=d?.selected || (id || !d?[]:[0,0]);
@@ -130,7 +142,7 @@ window.codexPlus.extension(ctx => {
         bar.querySelector('.ring').style.setProperty('--arc',Math.max(0,Math.min(100,(fraction||0)*100))+'%');
         if(!d)bar.setAttribute('data-stale','');else bar.removeAttribute('data-stale');
         // Tabular numerals have equal widths. Remeasure only on format changes.
-        const shape=[...bar.children].map(n=>n.hidden?'':n.textContent+'|'+(n.dataset.mini||'')).join('/').replace(/\d/g,'0');
+        const shape=[...bar.children].map(n=>n.hidden?'':n===speed?'rates':n.textContent+'|'+(n.dataset.mini||'')).join('/').replace(/\d/g,'0');
         if(shape!==signature){signature=shape;scheduleFit()}
       },
       dispose(){disposed=true;resize?.disconnect();if(frame)globalThis.cancelAnimationFrame?.(frame);dialog?.close?.();bar.remove()}
@@ -260,7 +272,11 @@ window.codexPlus.extension(ctx => {
     const rates=!!id&&data.live?.[0]==='working'&&data.instant?.[2]>0&&data.live[2]>0;
     const phase=()=>v.home && v.first?.freshMs!=null ? 'dashboard-updated' : name;
     const checkRates=rates&&!v.ratesSeen&&!v.root.querySelector('[data-metric="speed"][data-off]');
-    if((v.seen===phase()&&!checkRates)||v.waiting||(id&&!data.selected))return;
+    // Compare a short series of actual painted positions. Keep only a count
+    // and maximum shift locally. Never save values, identifiers or coordinates.
+    const sample=!!id&&data.live?.[0]==='working'&&(!v.stability||v.stability.changes<5)
+      &&!v.root.querySelector('[data-metric="speed"][data-off]');
+    if((v.seen===phase()&&!checkRates&&!sample)||v.waiting||(id&&!data.selected))return;
     v.waiting=true;
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       v.waiting=false;
@@ -272,6 +288,7 @@ window.codexPlus.extension(ctx => {
       if(element.checkVisibility&&!element.checkVisibility({opacityProperty:true,visibilityProperty:true}))return;
       const box=element.getBoundingClientRect();
       if(box.width<1||box.height<1||box.right<=0||box.left>=innerWidth||box.bottom<=0||box.top>=innerHeight)return;
+      const repeated=v.seen===phase();
       v.seen=phase();
       if(v.home&&v.first&&v.first.visibleMs==null){
         const now=clock();
@@ -287,8 +304,22 @@ window.codexPlus.extension(ctx => {
         timing.items=items.length;
         timing.lines=new Set(items.map(b=>Math.round((b.top+b.bottom)/2))).size;
         timing.overflowPx=Math.max(0,element.scrollWidth-element.clientWidth);
+        if(sample){
+          const speeds=element.querySelector('[data-metric="speed"]').textContent;
+          const lefts=items.map(b=>b.left-box.left);
+          const previous=v.stability;
+          const setup=[id,box.width,element.style.fontSize,items.length].join('/');
+          if(!previous||previous.setup!==setup)
+            v.stability={setup,speeds,lefts,changes:0,maxShift:0};
+          else if(previous.speeds!==speeds){
+            previous.maxShift=Math.max(previous.maxShift,...lefts.map((x,i)=>Math.abs(x-previous.lefts[i])));
+            previous.changes++;previous.speeds=speeds;
+          }else if(repeated&&!checkRates)return;
+          timing.rateChanges=v.stability.changes;
+          timing.maxShiftPx=Math.round(v.stability.maxShift*100)/100;
+        }
       }
-      if(checkRates&&['.average','.instant'].every(selector=>{
+      if((checkRates||sample)&&rates&&['.average','.instant'].every(selector=>{
         const rate=element.querySelector(selector);
         const b=rate?.getBoundingClientRect();
         return b?.width>0&&/\d/.test(rate.textContent)&&b.left>=box.left-.5&&b.right<=box.right+.5;
