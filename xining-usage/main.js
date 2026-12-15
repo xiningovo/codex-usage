@@ -1,6 +1,6 @@
 // Render only inside containers supplied by the extension host.
 window.codexPlus.extension(ctx => {
-  const views = new Set();
+  const views = new Set(),appearance=xiAppearance(ctx);
   const icons = {
     total: 'M3 5c0-4 14-4 14 0s-14 4-14 0v10c0 4 14 4 14 0V5M3 10c0 4 14 4 14 0',
     conversation: 'M3 15.5l1-4a7 7 0 1 1 3.5 3.7L3 16Z',
@@ -31,19 +31,51 @@ window.codexPlus.extension(ctx => {
         metric.title=detail;metric.setAttribute('aria-label',detail);
       };
     });
+    const speed=el('span','rate','',bar),elapsed=el('span','rate','',bar);
+    speed.dataset.metric='speed';elapsed.dataset.metric='elapsed';
+    speed.title='本轮累计输出 Token ÷ 已用时间，含工具调用和等待时间';
+    elapsed.title='本轮耗时';
+    let key='',dialog;
+    function detail(){
+      if(!key||dialog?.open)return;
+      dialog=el('dialog','insight-dialog','',root);
+      dialog.setAttribute('aria-label','本对话的用量历史');
+      const head=el('header','','',dialog);
+      el('b','','本对话 · '+key.slice(-6)+' · 单轮用量与上下文',head);
+      xiBtn(head,'关闭',()=>dialog.close());
+      const current=dialog;current.onclose=()=>current.remove();
+      dialog.showModal();
+      xiHistory(el('div','thread-insight','',dialog),ctx,key);
+    }
+    const triggers=[bar.querySelector('[data-metric="turn"]'),bar.querySelector('[data-metric="context"]')];
+    for(const n of triggers){
+      n.onclick=detail;n.onkeydown=e=>{if(key&&['Enter',' '].includes(e.key)){e.preventDefault();detail()}};
+    }
     return {
       update(d,id) {
+        if(key!==d?.key){dialog?.close?.();key=d?.key||''}
+        for(const n of triggers){
+          if(key)n.setAttribute('role','button');else n.removeAttribute('role');
+          n.tabIndex=key?0:-1;
+        }
+        const [state,ms,out]=d?.live||[];
+        const working=!!id&&state==='working';
+        speed.hidden=elapsed.hidden=!working;
+        if(working){
+          speed.textContent=ms>0&&out>0?(1000*out/ms).toFixed(1)+' tok/s':'等待输出';
+          elapsed.textContent=xiElapsed(ms/1000);
+        }
         const [n,turn,cache,used,cap,inputs,cached,outputs]=d?.selected || (id || !d?[]:[0,0]);
         const fraction=cap && used!=null ? used/cap : null;
         fields[0](compact(d?.total),'本机累计 '+exact(d?.total)+' Token（含归档和子代理）');
         fields[1](compact(n),'本对话 '+exact(n)+' Token · 输入 '+exact(inputs)+' · 输出 '+exact(outputs));
-        fields[2](compact(turn),'本轮累计 '+exact(turn)+' Token');
+        fields[2](compact(turn),'本轮累计 '+exact(turn)+' Token'+(key?' · 点击查看单轮历史':''));
         fields[3](pct(cache),'本对话缓存命中 '+exact(cached)+' / '+exact(inputs)+' 输入 Token');
-        fields[4](pct(fraction),'上下文估算 '+exact(used)+' / '+exact(cap)+' Token');
+        fields[4](pct(fraction),'上下文估算 '+exact(used)+' / '+exact(cap)+' Token'+(key?' · 点击查看曲线':''));
         bar.querySelector('.ring').style.setProperty('--arc',Math.max(0,Math.min(100,(fraction||0)*100))+'%');
         if(!d)bar.setAttribute('data-stale','');else bar.removeAttribute('data-stale');
       },
-      dispose(){bar.remove()}
+      dispose(){dialog?.close?.();bar.remove()}
     };
   }
   const clock=()=>globalThis.performance?.now?.()??Date.now();
@@ -116,9 +148,11 @@ window.codexPlus.extension(ctx => {
     host.className='xining-usage';
     host.setAttribute('data-codex-plus-ext','xining-usage');
     const root=host.attachShadow({mode:'open'});
-    el('style','',xiTheme,root);
+    el('style','',xiTheme+xiAdditionalTheme,root);
     const frame=home?el('div','frame','',root):null;
-    return {host,root,frame,ui:home?xiDashboard(frame):status(root)};
+    const ui=home?xiDashboard(frame,ctx,appearance):status(root);
+    appearance.style(root);
+    return {host,root,frame,ui};
   }
   function dropPrepared(){
     if(prepared){prepared.ui.dispose();prepared=null}
@@ -151,7 +185,7 @@ window.codexPlus.extension(ctx => {
       if(v.home && !v.repaired){
         v.repaired=true;
         v.ui.dispose();
-        v.ui=xiDashboard(v.frame);
+        v.ui=xiDashboard(v.frame,ctx,appearance);
         try{v.ui.update(data,id,preview)}catch{v.ui.update(null)}
       }
       return;
@@ -309,6 +343,7 @@ window.codexPlus.extension(ctx => {
       if(reuse)prepared=null;else dropPrepared();
       timing.prebuilt=reuse;
     }
+    appearance.attach(root);
     container.appendChild(host);
     const v={home,container,host,ui,root,frame,since,click,anchor:timing};
     views.add(v);
@@ -339,7 +374,7 @@ window.codexPlus.extension(ctx => {
     schedule();
     return ()=>{
       placementObserver?.disconnect();
-      views.delete(v);v.ui.dispose();host.remove();
+      appearance.detach(root);views.delete(v);v.ui.dispose();host.remove();
       if(!views.size){activeId=null;barJob=null;barData=null;repairAt=0}
       schedule();
     };
@@ -423,6 +458,7 @@ window.codexPlus.extension(ctx => {
   // Optional read-only SDK service. Return only a daily aggregate, never project or thread metadata.
   let rollup=null;
   ctx.provide?.('xiningUsageDailyV1',{
+    report(){const value=cached();return value?.days?xiYesterday(value):null},
     previousLayout(){
       const prior=ctx.storage?.get('companion-layout-v1');
       return prior&&{size:prior.size,y:prior.y,side:prior.side,collapsed:prior.collapsed};

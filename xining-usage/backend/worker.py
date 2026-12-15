@@ -10,8 +10,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from metrics import home, usage, log_file, scan, periods, zstd
 
+from detail import alias,daily_times,timeline
+
 def summary(db):
-    records, limit, events = scan(db, with_activity=True)
+    extra={'ids':[],'spans':[]}
+    records, limit, events = scan(db, with_activity=True,extra=extra)
     projects = {name: '项目 ' + str(i+1) for i, name in enumerate(sorted(set(x[0] for x in records)))}
     groups = []
     for cwd, model, archived, child, by_day in records:
@@ -26,6 +29,7 @@ def summary(db):
                 limits.append([limit[0],row.get('window_minutes'),row['used_percent'],row.get('resets_at')])
     now = int(time.time())
     return dict(groups=groups, limits=limits, hasActivity=bool(events),
+                keys=list(map(alias,extra['ids'])),days=daily_times(extra['spans']),
                 activity=periods(events, now), activityUntil=now,
                 total=sum(row[3] for group in groups for row in group[3]))
 
@@ -55,6 +59,11 @@ def bar(db, target):
         inputs = all_use.get('input_tokens')
         cached = all_use.get('cached_input_tokens')
         ratio = min(1,max(0,cached/inputs)) if inputs and cached is not None else None
+        output['key']=alias(target)
+        if phase and phase.get('start'):
+            end=phase['at'] if phase['state']!='working' else int(time.time()*1000)
+            if phase['state']!='working' or time.time()-stat.st_mtime<1800:
+                output['live']=[phase['state'],max(0,end-phase['start']),max(0,(all_use.get('output_tokens') or 0)-phase.get('priorOutput',0))]
         output.update(total=total-(count or 0)+n,
                       selected=[n,max(0,n-prior),ratio,used,info.get('model_context_window'),
                                 inputs,cached,all_use.get('output_tokens')])
@@ -67,6 +76,8 @@ def request(arg):
     if not isinstance(target,str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,100}',target):
         raise ValueError()
     db = max(home.glob('state_*.sqlite'), key=lambda p:p.stat().st_mtime)
+    if arg.get('detail') and re.fullmatch('[a-f0-9]{16}',target):
+        return timeline(db,target)
     if arg.get('home') is True and not target:
         return dict(summary(db), selected=None)
     return bar(db,target)

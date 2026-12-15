@@ -9,7 +9,8 @@ const compact=n=>n==null?'—':shortNumber.format(n);
 const pct=n=>n==null?'—':(n*100).toFixed(1)+'%';
 const exact=n=>n==null?'—':fullNumber.format(n);
  const day=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-function xiDashboard(root){
+function xiDashboard(root,ctx,appearance){
+ const prefs={period:'month',offset:0,rank:0,detail:null};
  const card=el('article','','',root);
  card.setAttribute('aria-label','本机用量统计');
  card.setAttribute('aria-live','off');
@@ -169,15 +170,21 @@ function xiDashboard(root){
   clearInterval(timer);
   const reuse=update&&tab===0&&card.querySelector('.heat')
     && card.querySelector('select')?.children.length===1+new Set(data.groups.map(g=>g[0])).size;
+  if(update&&(tab===5||tab===3&&prefs.detail))return;
+  const oldScroll=card.scrollTop||0;
   if(!reuse)card.replaceChildren();
   function btn(n,t,action,on=false){const b=el('button',on?'on':'',t,n);b.type='button';b.setAttribute('aria-pressed',String(on));b.onclick=()=>{action();render()};return b}
   if(!reuse){
   const head=el('header','','',card);
 
   const tabs=el('nav','','',head);
-  ['概览','模型','额度与活动'].forEach((s,i)=>btn(tabs,s,()=>tab=i,tab===i));
+  ['概览','模型','额度与活动','排行','报告','外观'].forEach((s,i)=>btn(tabs,s,()=>{
+    tab=i;prefs.detail=null;card.scrollTop=0
+  },tab===i));
   el('small','scope','本机用量',head);
   if(tab===2){quotaView(btn);return}
+  if(tab===4){xiReports(card,data,ctx,prefs,()=>render());if(update)card.scrollTop=oldScroll;return}
+  if(tab===5){appearance.settings(card);return}
   const filters=el('div','actions','',card);
 
 
@@ -190,14 +197,15 @@ function xiDashboard(root){
     opt.value=name;
     opt.selected=name===project;
   }
-  select.onchange=()=>{project=select.value;render()};
-  btn(filters,archive?'含归档':'不含归档',()=>archive=!archive,archive);
+  select.onchange=()=>{prefs.detail=null;project=select.value;render()};
+  btn(filters,archive?'含归档':'不含归档',()=>{prefs.detail=null;archive=!archive},archive);
   const periods=el('nav','','',filters);
-  [0,30,7].forEach(n=>btn(periods,n?n+' 天':'全部',()=>span=n,span===n));
+  [0,30,7].forEach(n=>btn(periods,n?n+' 天':'全部',()=>{prefs.detail=null;span=n},span===n));
   }
   const now=new Date(),today=day(now);
   const start=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1-span,12);
   const cutoff=span?day(start):'',dates=new Map(),daily=new Map(),models=new Map();
+  if(tab===3){xiRanking(card,data,ctx,prefs,()=>render(),project,archive,cutoff);if(update)card.scrollTop=oldScroll;return}
   let sessions=0,arch=0,msg=0,tok=0,sub=0,input=0,hit=0,undated=0;
   for(const [proj,a,child,events] of data.groups){
     if((project&&proj!==project)||(!archive&&a))continue;
@@ -258,7 +266,7 @@ function xiDashboard(root){
      }
      const today=day(new Date());
      if(next===data&&today===lastDay&&!card.hasAttribute('data-stale'))return;
-     const key=JSON.stringify([next.groups,next.limits,tab===2?next.activity:null]);
+     const key=JSON.stringify([next.groups,next.limits,tab===2?next.activity:null,tab===3?next.keys:null,tab===4?next.days:null]);
      card.removeAttribute('data-stale');
      data=next;
      if(previous===key && today===lastDay)return;

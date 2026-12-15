@@ -1,4 +1,5 @@
 // Private stdin/stdout pipes only. No network listener or shell commands.
+import {exportReport} from './export.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -51,7 +52,7 @@ function createReader() {
     });
     return proc;
   }
-  return async function read({id = '', home = false} = {}) {
+  return async function read({id = '', home = false, detail=false} = {}) {
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{0,100}$/.test(id) || queue.length >= 6)
         throw new Error('无效的用量请求');
       clearTimeout(idle);
@@ -59,15 +60,21 @@ function createReader() {
       return new Promise((resolve,reject) => {
         const timer = setTimeout(() => {end(proc); proc.kill();}, 16000);
         queue.push({resolve,reject,timer});
-        proc.stdin.write(JSON.stringify({id,home:!!home && !id})+'\n');
+        proc.stdin.write(JSON.stringify({id,home:!!home && !id,detail:detail===true})+'\n');
       });
   };
 }
 
 export default function localUsage({dataDir} = {}) {
   const readSummary = createReader(), readBar = createReader();
+  const readHistory=createReader();
   let summary = null;
   return {
+    async saveReport(args){return exportReport(args)},
+    async history({key}={}){
+      if(!/^[a-f0-9]{16}$/.test(key))throw Error('无效对话');
+      return readHistory({id:key,detail:true});
+    },
     async rendered({view, width, height, cached, contentMs, visibleMs, anchorMs, navigationMs, freshMs,
                     prebuilt,dispatchMs,clickSlotMs,clickAnchorMs,clickVisibleMs} = {}) {
       if (!dataDir || !['bar','dashboard','thread-bar'].includes(view)

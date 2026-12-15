@@ -60,10 +60,13 @@ def usage(path,size,mtime):
                 if kind in _PHASE and phase is None:phase=value
                 if kind=='task_complete' and phase is not None:
                     phase.setdefault('lastComplete',value['at'])
-                if kind=='task_started':start=True
+                if kind=='task_started':
+                    if not start:phase['start']=value['at']
+                    start=True
                 if kind=='token_count' and value:
                     if start:
                         prior=value['total_token_usage']['total_tokens']
+                        phase['priorOutput']=value['total_token_usage'].get('output_tokens',0)
                         if latest is None:latest=value
                         return latest,prior,phase
                     if latest is None:latest=value
@@ -100,11 +103,11 @@ def rows_from(path):
 
 @lru_cache(180)
 def parse(path,size,mtime):
-    days=defaultdict(Counter);last=[0]*4;model=None;limits=None;activity=[]
+    days=defaultdict(Counter);last=[0]*4;model=None;limits=None;activity=[];spans=[];start=None
     with rows_from(path) as f:
         for row in f:
             head=row[:256]
-            if not any(x in head for x in (b'"token_count"',b'"user_message"',b'"agent_message"',b'"turn_context"')):continue
+            if not any(x in head for x in (b'"token_count"',b'"user_message"',b'"agent_message"',b'"turn_context"',b'"task_started"',b'"task_complete"')):continue
             try:
                 e=json.loads(row);p=e['payload']
                 if e['type']=='turn_context':
@@ -112,10 +115,25 @@ def parse(path,size,mtime):
                 if e['type']!='event_msg':continue
                 moment=datetime.fromisoformat(e['timestamp']).astimezone()
                 d=moment.date()
+                if p['type']=='task_started':start=moment.timestamp();continue
+                if p['type']=='task_complete':
+                    end=moment.timestamp()
+                    if start is not None and 0<=end-start<7*86400:spans.append((start,end))
+                    start=None;continue
                 if p['type'] in ('user_message','agent_message'):
                     days[d,model]['msg']+=1;continue
                 if p['type']!='token_count':continue
-                if p.get('rate_limits'):limits=(e['timestamp'],p['rate_limits'])
+                rate=p.get('rate_limits')
+                # Unrelated service events may carry two empty windows.
+                if isinstance(rate,dict) and rate.get('limit_id') in (None,'codex'):
+                    valid={}
+                    for slot in ('primary','secondary'):
+                        window=rate.get(slot)
+                        if not isinstance(window,dict):continue
+                        used=window.get('used_percent')
+                        if window.get('window_minutes') in (300,10080) and isinstance(used,(float,int)) and 0<=used<=100:
+                            valid[slot]=window
+                    if valid:limits=(e['timestamp'],valid)
                 info=p.get('info')
                 if not info:continue
                 a=info['total_token_usage']
@@ -128,9 +146,9 @@ def parse(path,size,mtime):
                         c['known']+=max(0,vals[1]-last[1])
                     last=vals
             except (KeyError,ValueError,TypeError):continue
-    return dict(days),limits,tuple(activity)
+    return dict(days),limits,tuple(activity),tuple(spans)
 
-def scan(db,with_activity=False):
+def scan(db,with_activity=False,extra=None):
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=1)) as c:
         rows=c.execute('select rollout_path,cwd,model,archived,source,tokens_used,id,created_at from threads order by updated_at desc').fetchall()
     records=[];limits=None;events=[]
@@ -145,9 +163,11 @@ def scan(db,with_activity=False):
             # A busy or migrated message index should not hide the token data.
             history.clear()
     for path,cwd,model,arch,src,tokens,tid,created in rows:
+        if extra is not None:extra['ids'].append(tid)
         try:
             file=log_file(path)
-            s=file.stat();days,lim,activity=parse(file,s.st_size,s.st_mtime_ns)
+            s=file.stat();days,lim,activity,spans=parse(file,s.st_size,s.st_mtime_ns)
+            if extra is not None and 'subagent' not in (src or ''):extra['spans'].extend(spans)
             if with_activity:events.extend(activity)
         except (OSError,zstd.ZstdError):days,lim={},None
         days={k:Counter(v) for k,v in days.items()}

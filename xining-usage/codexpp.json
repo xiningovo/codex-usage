@@ -1,13 +1,15 @@
 {
   "id": "xining-usage",
   "name": "用量 · 对话与日历",
-  "version": "1.11.1",
-  "description": "在输入框下显示用量条，在新对话显示概览、热力图和模型分布。可独立使用。",
+  "version": "1.12.0",
+  "description": "在输入框下显示用量条。新对话提供热力图、排行、用量报告和外观设置。",
   "engines": {
     "codexpp": ">=2.9.12 <3"
   },
   "renderer": [
     "theme.js",
+    "insights.js",
+    "appearance.js",
     "panel.js",
     "main.js"
   ],
