@@ -154,22 +154,36 @@ window.codexPlus.extension(ctx => {
   const homeRoot= composerRoot+'[data-composer-placement="home"]';
   const anchorTimes=new WeakMap();
   let lastNavigation=-Infinity, pendingClick=null;
-  // Only native New Chat buttons. Time the user's click without changing it.
-  function onNewChat(e){
-    if(e.isTrusted===false||e.defaultPrevented||e.button>0||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+  // Start a missing summary on pointer down. A click remains the timing origin,
+  // including for keyboard activation. Never change focus or navigation here.
+  function isNewChat(e){
+    if(e.isTrusted===false||e.defaultPrevented||e.button>0||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return false;
     const button=e.target?.closest?.('button,[role="button"]');
     if(!button||button.disabled||!button.closest('aside.app-shell-left-panel,nav[data-app-navigation-rail]')||
       button.closest('[data-codex-plus-ext],[data-app-action-sidebar-thread-id],[data-app-action-sidebar-thread-title]'))return;
     const label=(button.getAttribute('aria-label')||button.getAttribute('title')||button.textContent||'').trim();
     if(label.length>65||!/^(?:新聊天|新对话|新會話|新對話|新会话|New chat|New thread|New conversation)(?:\s*[（(]?(?:Ctrl|⌘|Command)(?:\s|\+|Shift|Alt)*N[）)]?)?$/i.test(label))return;
+    return true;
+  }
+  let priming=false,primedValue=null;
+  function prime(){
+    if(priming||!ctx.setTimeout||ctx.disposed||document.hidden)return;
+    priming=true;
+    ctx.setTimeout(()=>{
+      priming=false;
+      if(ctx.disposed||document.hidden||homeVisible())return;
+      const snap=cached();
+      if(homeJob)homeJob.navigation=true;
+      else if(!snap||!snap.activityUntil||Date.now()-snap.at>15000)loadHome(true);
+      if(snap&&prepared?.value!==snap)prepare(true);
+    },0);
+  }
+  function onNewChat(e){
+    if(!isNewChat(e))return;
     const now=clock(),stamp=e.timeStamp;
     const at=stamp>0&&now>=stamp&&now-stamp<3000?stamp:now;
     pendingClick={at,dispatchMs:Math.round(now-at)};
-    // No DOM scan or layout in the input handler. A missing cache can start
-    // filling while the native page is still in transition.
-    if(!cached()&&!homeJob)ctx.setTimeout(()=>{
-      if(!ctx.disposed&&!document.hidden&&!homeJob&&!cached())loadHome();
-    },0);
+    prime();
   }
   const alive=v=>v.host.isConnected&&v.host.parentNode===v.container;
   const inHome=v=>v.home||v.container.closest?.('[data-codex-composer-root]')?.getAttribute('data-composer-placement')==='home';
@@ -215,34 +229,49 @@ window.codexPlus.extension(ctx => {
   const details=xiDayDetails(ctx,appearance,cached,loadHome);
   const openDay=(root,options)=>details.open(root,options);
   // Build at most one detached overview while the user is in a conversation.
-  let prepared=null, idleTask=null;
+  let prepared=null, idleTask=null,sharedStyle=null;
+  const css=xiTheme+xiAdditionalTheme+xiDayCss;
+  function styleSheet(root){
+    if(sharedStyle!==false&&typeof CSSStyleSheet==='function'&&'adoptedStyleSheets' in root){
+      try{
+        if(!sharedStyle){sharedStyle=new CSSStyleSheet();sharedStyle.replaceSync(css)}
+        root.adoptedStyleSheets=[sharedStyle];
+        return;
+      }catch{sharedStyle=false}
+    }
+    el('style','',css,root);
+  }
   function shell(home){
     const host=document.createElement('div');
     host.className='xining-usage';
     host.setAttribute('data-codex-plus-ext','xining-usage');
     const root=host.attachShadow({mode:'open'});
-    el('style','',xiTheme+xiAdditionalTheme+xiDayCss,root);
+    styleSheet(root);
     const frame=home?el('div','frame','',root):null;
     const ui=home?xiDashboard(frame,ctx,appearance,openDay):status(root);
-    appearance.style(root);
     return {host,root,frame,ui};
   }
   function dropPrepared(){
     if(prepared){prepared.ui.dispose();prepared=null}
   }
-  function prepare(){
-    if(!ctx.effect||idleTask||ctx.disposed||document.hidden||!cached()||
+  function prepare(immediate=false){
+    if(!ctx.effect||ctx.disposed||document.hidden||!cached()||
        prepared?.value===saved||homeVisible())return;
+    if(idleTask){
+      if(!immediate)return;
+      idleTask();idleTask=null;
+    }
     const build=()=>{
       idleTask=null;
-      if(ctx.disposed||document.hidden||homeVisible()||!views.size||!cached())return;
-      dropPrepared();
+      if(ctx.disposed||document.hidden||homeVisible()||!views.size||!cached()||prepared?.value===saved)return;
       try{
-        const panel=shell(true);
-        panel.ui.update(saved);
-        prepared={...panel,value:saved};
+        // Keep the existing 189 cells when the background summary changes.
+        if(!prepared)prepared=shell(true);
+        prepared.ui.update(saved);
+        prepared.value=saved;
       }catch{dropPrepared()}
     };
+    if(immediate){build();return}
     if(typeof window.requestIdleCallback==='function'){
       const id=window.requestIdleCallback(build,{timeout:600});
       idleTask=()=>window.cancelIdleCallback?.(id);
@@ -343,13 +372,14 @@ window.codexPlus.extension(ctx => {
     scheduled=true;
     Promise.resolve().then(()=>{scheduled=false;sync()});
   }
-  function loadHome(){
+  function loadHome(navigation=false){
     if(homeJob||ctx.disposed)return;
-    const job={};
+    const job={navigation:navigation===true};
     homeJob=job;
     Promise.resolve().then(()=>ctx.backend.call('snapshot',{home:true,id:''},{timeout:5500})).then(result=>{
       if(ctx.disposed||homeJob!==job)return;
       const value=remember(result);
+      primedValue=job.navigation?value:null;
       dueHome=Date.now()+15000;retryHome=0;
       for(const v of views)if(inHome(v))paint(v,value);
       details.refresh(value);
@@ -363,6 +393,14 @@ window.codexPlus.extension(ctx => {
       for(const v of views)if(inHome(v))paint(v,null);
       if(homeVisible())ctx.setTimeout(()=>schedule(),delay+10);
     }).finally(()=>{if(homeJob===job)homeJob=null});
+  }
+  // Only coalesce a snapshot that has just completed for this navigation.
+  // An older persisted summary is always a preview. Manual refresh bypasses this.
+  function onEntry(value){
+    const fresh=!!value&&primedValue===value&&Date.now()-value.at<=1200&&
+      !(barData?.at>value.at&&barData.total!==value.total);
+    if(!fresh)dueHome=0;
+    return !!value&&!fresh;
   }
   function preheat(total){
     if(homeJob||Date.now()<preheatAt||!ctx.setTimeout)return;
@@ -402,9 +440,10 @@ window.codexPlus.extension(ctx => {
         wantsHome=true;
         if(!v.home)homeBars++;
         if(v.id!==''){
-          v.id='';v.seen='';dueHome=0;
+          v.id='';v.seen='';
           const snapshot=cached();
-          if(snapshot||!v.home)paint(v,snapshot,'',!!snapshot);
+          const preview=onEntry(snapshot);
+          if(snapshot||!v.home)paint(v,snapshot,'',preview);
         }
       }else wantsBar=true;
     }
@@ -444,7 +483,9 @@ window.codexPlus.extension(ctx => {
       timing.clickSlotMs=Math.round(since-click.at);
       if(event&&event.at>=click.at)timing.clickAnchorMs=Math.round(event.at-click.at);
     }
-    const reuse=!!(home&&prepared&&prepared.value===cached());
+    // A refresh may finish in the gap between pointer down and the new input.
+    // paint() applies the newest cached object before the browser can draw.
+    const reuse=!!(home&&prepared&&cached()&&usable(prepared.value?.at));
     const {host,root,frame,ui}=reuse?prepared:shell(home);
     if(home){
       if(reuse)prepared=null;else dropPrepared();
@@ -466,17 +507,17 @@ window.codexPlus.extension(ctx => {
     }
     if(inHome(v)){
       const value=cached();
+      const preview=onEntry(value);
       if(alive(v)){
         v.id='';
-        if(value||!home)paint(v,value,'',!!value);
+        if(value||!home)paint(v,value,'',preview);
         if(home)for(const bar of views){
           if(!bar.home && inHome(bar) && alive(bar) && bar.id!==''){
             bar.id='';bar.seen='';
-            paint(bar,value,'',!!value);
+            paint(bar,value,'',preview);
           }
         }
       }
-      dueHome=0;
     }else dueBar=0;
     schedule();
     return ()=>{
@@ -511,12 +552,12 @@ window.codexPlus.extension(ctx => {
       // A just-created root may still be hidden during the transition.
       // Wait for its first non-zero layout, without polling the page.
       if(!homeHandle)return;
+      if(ctx.observesPlacement===true)return;
       if(resize && node.checkVisibility && !node.checkVisibility()){
         if(!waiting.has(node)){waiting.add(node);resize.observe(node)}
         return;
       }
       repairAt=0;
-      // The host itself checks visibility. Avoid a forced layout before it.
       try{homeHandle.refresh()}catch{schedule()}
       if(panelFor(node)){forget(node);return}
       if(resize&&!waiting.has(node)){waiting.add(node);resize.observe(node)}
@@ -593,6 +634,7 @@ window.codexPlus.extension(ctx => {
     }
   });
   if(canObserveTree)ctx.effect(watchComposers);
+  ctx.listen(document,'pointerdown',e=>{if(isNewChat(e))prime()},{capture:true,passive:true});
   ctx.listen(document,'click',onNewChat,{capture:true,passive:true});
   ctx.effect?.(()=>()=>{details.detach();idleTask?.();idleTask=null;dropPrepared();pendingClick=null});
   ctx.onScan(()=>schedule(),{phase:'light'});
