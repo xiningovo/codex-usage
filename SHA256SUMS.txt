@@ -1,1 +1,1 @@
-2f811692b609f8286a293cf9f5ffb1f232724eb66862b6fa4bef1253cb8fa391  xining-usage-1.14.1.zip
+c56babce4fcd2d3af22b02024ee957cdcde72c53ca7bb01a7bb455506a39951c  xining-usage-1.15.0.zip

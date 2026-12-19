@@ -124,6 +124,65 @@ const xiTheme = `
  .activity button[aria-pressed=true]{background:var(--line)}
  .trendhead{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:space-between}
  .activity-note{min-height:20px;margin-top:7px;font-variant-numeric:tabular-nums}
+ .frame article>header>nav{max-width:100%}
+ .frame article>header>nav button{padding:0 clamp(5px,1.65cqw,9px)}
+ .clock-tools,.clock-page,.clock-head,.clock-label,.clock-legend,.clock-axis{display:flex;align-items:center;gap:6px}
+ .clock-tools,.clock-head,.clock-label,.clock-axis{justify-content:space-between;flex-wrap:wrap}
+ .hour-choices{flex-wrap:wrap}
+ .clock-tools{margin:7px 0}
+ .clock-page{gap:3px}
+ .clock-page button{padding:0 7px;border:0}
+ .clock-page button:first-child,.clock-page button:last-child{font-size:18px}
+ .clock-page button:disabled{background:transparent;opacity:.56;cursor:default}
+ .clock-head{margin:12px 1px 9px;align-items:center}
+ .clock-head strong{font-size:25px;line-height:1.3;letter-spacing:-.6px;font-weight:650}
+ .clock-head strong span{font-size:12px;letter-spacing:normal;color:var(--muted);font-weight:500}
+ .clock-compare{text-align:right}
+ .clock-compare b{display:block;font-size:13px;color:var(--accent);margin-bottom:4px}
+ .clock-label{gap:2px 10px;font-size:11px}
+ .clock-label b{font-size:12px;font-weight:550}
+ .clock-value{background:var(--accent)}
+ .clock-base{background:color-mix(in srgb,var(--accent) 29%,var(--tile))}
+ .clock-legend,.clock-label span,.clock-hint,.clock-breakdown,.clock-axis{color:var(--muted);font-size:11px}
+ .clock-legend{gap:4px}
+ .clock-legend i{height:8px;width:8px;border-radius:2px;margin-left:6px}
+ .clock-chart{padding:10px 11px 8px;background:var(--tile);border-radius:10px;min-width:0}
+ .clock-inline{margin:-5px 0 13px}
+ .clock-bars{height:76px;margin:8px 0 3px;display:grid;grid-template-columns:repeat(24,minmax(0,1fr));padding:0;
+   border-bottom:1px solid var(--line);background:linear-gradient(to bottom,transparent 49%,var(--line) 50%,transparent 51%)}
+ .clock-bars button{min-width:0;border:0;height:100%;padding:0 8%;border-radius:4px 4px 0 0;gap:1px;background:none;
+   display:flex;align-items:flex-end;justify-content:center;position:relative}
+ .clock-bars i{display:block;width:49%;pointer-events:none;border-radius:3px 3px 0 0;min-width:1px}
+ .clock-bars button[data-highlight]{background:color-mix(in srgb,var(--accent) 13%,transparent);outline:1px solid var(--accent)}
+ .clock-bars button[aria-current]:after{content:"";position:absolute;bottom:-2px;width:80%;height:3px;background:var(--accent);border-radius:2px}
+ .clock-bars button:disabled,.clock-date button:disabled{opacity:.36;cursor:default}
+ .clock-axis{font-size:10px}
+ .clock-breakdown{margin-top:6px;line-height:1.5;overflow-wrap:anywhere}
+ .clock-heat{max-height:144px;overflow-y:auto;scrollbar-width:thin;margin:4px 0}
+ .clock-date{display:grid;grid-template-columns:39px repeat(24,minmax(0,1fr));align-items:center;gap:3px;margin:0 2px 2px}
+ .clock-date button{border:0;min-width:0;padding:0;height:15px;font-size:10px;border-radius:3px}
+ .clock-date button:first-child{height:18px;line-height:18px;background:none;color:var(--muted);text-align:left}
+ .clock-date button:first-child:hover{color:var(--accent);text-decoration:underline}
+ .clock-date [data-slot]{background:color-mix(in srgb,var(--accent) var(--heat,0%),var(--tile))}
+ .clock-date [data-slot]:is(:hover,:focus-visible):enabled{outline:1px solid var(--accent);outline-offset:1px}
+ .clock-hint{margin:8px 0 4px;min-height:1.45em;font-variant-numeric:tabular-nums}
+ @media (min-height:820px){
+   .frame article:has(.clock-head){max-height:min(63vh,654px)}
+ }
+ .clock-bars button:focus-visible,.clock-date button:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+ @container (max-width:515px){.frame article>header>.scope{display:none}}
+ @container (max-width:415px){
+   .clock-date{gap:2px;grid-template-columns:32px repeat(24,minmax(0,1fr))}
+   .clock-head strong{font-size:21px}
+   .clock-head small{font-size:10px}
+   .clock-page button{padding:0 5px}
+   .clock-tools nav button,.actions nav.hour-choices button{padding:0 5px}
+ }
+ @container (max-width:336px){
+   .clock-compare{text-align:left}
+   .clock-date{gap:1px}
+   .hour-choices{max-width:100%}
+ }
  @container (max-width:465px){
    .heat[data-span="30"]{--day-columns:6;--tile-height:33px}
    .heat[data-span="7"]{--space:4px;--tile-height:72px}

@@ -136,9 +136,27 @@ def rows_from(path):
 def parse(path,size,mtime):
     return parse_parts(lineage(Path(path)))[:4]
 
-@lru_cache(180)
 def parse_parts(parts):
+    return _ledger(parts)[:5]
+
+def _increments(values,prior,step):
+    """Never charge a missing counter's catch-up to the next hour."""
+    tokens=values[0]-prior[0]
+    exact_step=step.get('total_tokens')==tokens
+    def delta(index):
+        after,before=values[index],prior[index]
+        if after is not None and before is not None and after>=before:
+            return after-before
+        amount=step.get(FIELDS[index]) if exact_step else None
+        return amount if type(amount) is int and 0<=amount<=tokens else None
+    inputs,hits,out=delta(1),delta(2),delta(3)
+    known=inputs if inputs is not None and hits is not None and hits<=inputs else 0
+    return tokens,inputs or 0,known,hits if known else 0,out or 0
+
+@lru_cache(180)
+def _ledger(parts):
     days=defaultdict(Counter);last=[0]*4;model=None;limits=None;activity=[];spans=[];start=None
+    hours={}
     anchor=None
     unknown=parts[0].continued
     for e in segment_events(parts):
@@ -176,17 +194,31 @@ def parse_parts(parts):
             info=p.get('info')
             if not info:continue
             a=info['total_token_usage']
-            vals=[a.get(i,0) or 0 for i in FIELDS]
-            if unknown and vals[0]:
+            if not isinstance(a,dict):continue
+            vals=[v if type(v) is int and v>=0 else None for v in (a.get(i) for i in FIELDS)]
+            if not vals[0]:continue
+            step=info.get('last_token_usage') or {}
+            if not isinstance(step,dict):continue
+            if unknown:
                 last=inherited(info)
+                for i in (1,2,3):
+                    if type(step.get(FIELDS[i])) is not int:last[i]=None
                 unknown=False
+            if vals[0]==last[0]:
+                # An identical snapshot may restore a previously absent field.
+                for i in (1,2,3):
+                    if last[i] is None:last[i]=vals[i]
+                continue
             if vals[0]>last[0]:
-                activity.append((int(moment.timestamp()),vals[0]-last[0]))
+                # One source of truth for the calendar, activity and clock views.
+                # Never assign an inherited cumulative balance to this hour.
+                tok,inputs,known,cached,out=_increments(vals,last,step)
+                activity.append((int(moment.timestamp()),tok))
                 c=days[d,model]
-                for key,v,b in zip(('tok','in','hit','out'),vals,last):c[key]+=max(0,v-b)
-                if a.get('cached_input_tokens') is not None:
-                    c['known']+=max(0,vals[1]-last[1])
-                output=vals[3]-last[3]-(inherited_output(info) if not last[0] else 0)
+                c['tok']+=tok;c['in']+=inputs;c['hit']+=cached;c['out']+=out;c['known']+=known
+                bucket=hours.setdefault((d,model,moment.hour),[0]*6)
+                for idx,amount in enumerate((tok,inputs,known,cached,out,1)):bucket[idx]+=amount
+                output=out-(inherited_output(info) if not last[0] else 0)
                 if start is not None and output>0:
                     ms=int(moment.timestamp()*1000)
                     if anchor is not None and ms>anchor:
@@ -196,7 +228,7 @@ def parse_parts(parts):
                     anchor=ms
                 last=vals
         except (KeyError,ValueError,TypeError):continue
-    return dict(days),limits,tuple(activity),tuple(spans),last[0]
+    return dict(days),limits,tuple(activity),tuple(spans),last[0],hours
 
 def scan(db,with_activity=False,extra=None):
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=1)) as c:
@@ -229,10 +261,10 @@ def scan(db,with_activity=False,extra=None):
         return counts or history.get(tid)
     for path,cwd,model,arch,src,tokens,tid,created in rows:
         if extra is not None:extra['ids'].append(tid)
-        parts=();latest=0
+        parts=();latest=0;hours={}
         try:
             parts=lineage(log_file(path),tid)
-            days,lim,activity,spans,latest=parse_parts(parts)
+            days,lim,activity,spans,latest,hours=_ledger(parts)
             if extra is not None and 'subagent' not in (src or ''):extra['spans'].extend(spans)
             if with_activity:events.extend(activity)
         except (OSError,zstd.ZstdError):days,lim={},None
@@ -245,6 +277,12 @@ def scan(db,with_activity=False,extra=None):
         missing=max(tokens or 0,latest)-sum(v['tok'] for v in days.values())
         if missing>0:days.setdefault((None,model),Counter())['missing']=missing
         if lim and (not limits or lim[0]>limits[0]):limits=lim
+        if hours and extra is not None and 'hours' in extra:
+            # Index rows only in this snapshot, avoiding duplicate dates, model
+            # names, paths or conversation IDs. Missing balances have no slot.
+            rows_by_key={key:i for i,key in enumerate(days)}
+            extra['hours'].extend([len(records),rows_by_key[d,m],hour,*values]
+                                  for (d,m,hour),values in hours.items())
         if days:records.append((cwd or '',model,arch,'subagent' in (src or ''),days))
     return (records,limits,events) if with_activity else (records,limits)
 

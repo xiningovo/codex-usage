@@ -5,12 +5,18 @@ import {randomUUID} from 'node:crypto';
 
 // Only bounded, validated statistics. The renderer cannot supply headers or a file path.
 const schemas={
+ hours:['本地日期','起始小时','Token','输入Token','有缓存记录的输入','缓存命中','未命中','输出Token','增量笔数'],
  calendar:['日期','Token','消息','有缓存记录的输入','缓存命中','未命中','完成轮数','活跃秒数'],
  models:['模型','Token','输出Token','有缓存记录的输入','缓存命中','采样输出Token','采样毫秒','采样数','输出速度tok/s','命中率%'],
  periods:['开始日期','结束日期','Token','消息','环比本期天数','环比本期Token','上期Token','同期本期天数','同期本期Token','历史同期Token'],
  speeds:['时间戳ms','轮次开始ms','本轮累计输出Token','采样间隔ms','新增输出Token','平均tok/s','瞬时tok/s']
 };
 function valid(kind,value,i){
+  if(kind==='hours'){
+    if(i===0)return typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&
+      Number.isFinite(Date.parse(value+'T12:00:00Z'))&&new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
+    return Number.isSafeInteger(value)&&value>=0&&(i!==1||value<24);
+  }
   if(kind==='models'&&i===0)return typeof value==='string'&&/^[\p{L}\p{N}_.][\p{L}\p{N} ._/:+@()\[\]-]{0,127}$/u.test(value);
   if((kind==='periods'&&i<2)||(kind==='calendar'&&!i))return typeof value==='string'&&/^\d{4}-\d\d-\d\d$/.test(value);
   if(value===null)return kind==='models'&&[2,8,9].includes(i)||kind==='speeds'&&[3,4,6].includes(i);

@@ -98,7 +98,7 @@ function xiTrendSeries(data,kind,offset=0,now=new Date()){
 }
 function xiDataSave(parent,ctx,kind,rows){
  const actions=el('div','actions data-save','',parent);
- const status=el('small','','导出'+({models:'模型对比',speeds:'速度采样',periods:'周期趋势'})[kind],actions);
+ const status=el('small','','导出'+({models:'模型对比',speeds:'速度采样',periods:'周期趋势',hours:'按小时统计'})[kind],actions);
  status.setAttribute('role','status');
  for(const format of ['csv','json']){
    const b=xiBtn(actions,format.toUpperCase(),async()=>{

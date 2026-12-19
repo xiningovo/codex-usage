@@ -13,7 +13,7 @@ from metrics import home, usage, log_file, scan, periods, zstd
 from detail import alias,daily_times,timeline
 
 def summary(db):
-    extra={'ids':[],'spans':[]}
+    extra={'ids':[],'spans':[],'hours':[]}
     records, limit, events = scan(db, with_activity=True,extra=extra)
     projects = {name: '项目 ' + str(i+1) for i, name in enumerate(sorted(set(x[0] for x in records)))}
     groups = []
@@ -28,7 +28,7 @@ def summary(db):
             if row and row.get('used_percent') is not None:
                 limits.append([limit[0],row.get('window_minutes'),row['used_percent'],row.get('resets_at')])
     now = int(time.time())
-    return dict(groups=groups, limits=limits, hasActivity=bool(events),
+    return dict(groups=groups, hours=extra['hours'], limits=limits, hasActivity=bool(events),
                 keys=list(map(alias,extra['ids'])),days=daily_times(extra['spans']),
                 activity=periods(events, now), activityUntil=now,
                 total=sum(row[3] for group in groups for row in group[3]))

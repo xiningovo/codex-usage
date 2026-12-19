@@ -1,11 +1,12 @@
 // Fold the same anonymous per-conversation buckets as the home calendar.
-function xiDaySummary(data,date,project='',archive=true){
+function xiDaySummary(data,date,project='',archive=true,role='all'){
  const prev=day(xiDate(new Date(date+'T12:00:00'),-1));
  const ranks=[[],new Map(),new Map()];
  let tokens=0,messages=0,input=0,hits=0,prior=0,sessions=0;
  const add=(map,name,n)=>map.set(name,(map.get(name)||0)+n);
  data.groups.forEach(([name,archived,child,rows],i)=>{
    if((project&&project!==name)||(archived&&!archive))return;
+   if(role==='main'&&child||role==='child'&&!child)return;
    let sum=0,active=false;
    for(const [d,model,count,n,known,cached] of rows){
      if(d===prev)prior+=n;
@@ -76,6 +77,7 @@ function xiDayDetails(ctx,appearance,cached,load){
    appearance.palette(dialog);
    let date=options.date||day(new Date()),data=options.data||cached(),rank=0,selected=null;
    const warm=!!data,project=options.project||'',archive=options.archive!==false;
+   const role=options.role||'all',clockPrefs={clockHour:options.hour,clockMetric:options.metric};
    let measured=false;
    function close(){
      if(current?.dialog!==dialog)return;
@@ -84,7 +86,10 @@ function xiDayDetails(ctx,appearance,cached,load){
      dialog.remove();
      if(article?.isConnected)article.scrollTop=scroll;
      if(!ctx.disposed){
-       if(!focus?.isConnected&&options.date)focus=root.querySelector('.day[data-date="'+options.date+'"]');
+       if(!focus?.isConnected&&options.date){
+         focus=focus?.dataset?.slot?root.querySelector('[data-slot="'+focus.dataset.slot+'"]'):
+           root.querySelector('[data-clock-date="'+options.date+'"],.day[data-date="'+options.date+'"]');
+       }
        focus?.focus?.({preventScroll:true});
      }
    }
@@ -100,7 +105,7 @@ function xiDayDetails(ctx,appearance,cached,load){
    const content=el('div','day-content','',dialog);
    function move(offset){
      date=offset?day(xiDate(new Date(date+'T12:00:00'),offset)):day(new Date());
-     selected=null;dialog.scrollTop=0;render();
+     selected=null;delete clockPrefs.clockHour;dialog.scrollTop=0;render();
      if(root.activeElement===dialog||!root.activeElement)exit.focus({preventScroll:true});
    }
    function render(){
@@ -108,7 +113,8 @@ function xiDayDetails(ctx,appearance,cached,load){
      title.textContent=d.getFullYear()+' 年 '+(d.getMonth()+1)+' 月 '+d.getDate()+' 日';
      next.disabled=now.disabled=date>=day(new Date());
      prev.disabled=d.getFullYear()<=1000;
-     scope.textContent=(project||'全部项目')+' · '+(archive?'含归档':'不含归档')+' · 本机时间';
+     scope.textContent=(project||'全部项目')+' · '+(archive?'含归档':'不含归档')+
+       (role==='main'?' · 主会话':role==='child'?' · 子代理':'')+' · 本机时间';
      content.replaceChildren();
      if(!data){content.textContent='正在汇总本机用量…';return}
      if(selected){
@@ -120,7 +126,7 @@ function xiDayDetails(ctx,appearance,cached,load){
        xiHistory(el('div','thread-insight','',content),ctx,selected.key,date);
        back.focus({preventScroll:true});return;
      }
-     const s=xiDaySummary(data,date,project,archive);
+     const s=xiDaySummary(data,date,project,archive,role);
      if(!data.keys)scope.textContent+=' · 正在更新对话编号…';
      const grid=el('div','grid','',content);
      for(const [name,val,tip] of [['Token 总量',compact(s.tokens),exact(s.tokens)+' Token'],
@@ -133,6 +139,8 @@ function xiDayDetails(ctx,appearance,cached,load){
      el('b','','较前一天 '+xiChange(s.tokens,s.prior),foot).title='前一天 '+exact(s.prior)+' Token';
      const cache=el('span','','缓存命中 '+compact(s.hits)+' · 未命中 '+compact(s.input-s.hits),foot);
      cache.title='有缓存记录的输入中，命中 '+exact(s.hits)+'，未命中 '+exact(s.input-s.hits);
+     const hours=xiHours(data,{end:date,project,archive,role});
+     if(hours&&(hours.current.sum[0]||hours.previous.sum[0]))xiHourChart(content,hours,clockPrefs,true);
      const nav=el('nav','','',content),list=el('div','day-list','',content);
      const tabs=['对话排行','项目排行','模型排行'].map((name,i)=>xiBtn(nav,name,()=>{rank=i;show()}));
      function show(){

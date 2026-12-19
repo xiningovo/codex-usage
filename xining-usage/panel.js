@@ -174,15 +174,22 @@ function xiDashboard(root,ctx,appearance,openDay){
     && card.querySelector('select')?.children.length===1+new Set(data.groups.map(g=>g[0])).size;
   if(update&&(tab===5||tab===3&&prefs.detail))return;
   const oldScroll=card.scrollTop||0;
+  const lastHeat=tab===6&&card.querySelector('.clock-heat');
+  const heatScroll=lastHeat?.scrollTop;
+  const active=lastHeat&&card.getRootNode().activeElement;
+  const control=active&&card.contains(active)?[...card.querySelectorAll('button,select')].indexOf(active):-1;
   if(!reuse)card.replaceChildren();
   function btn(n,t,action,on=false){const b=el('button',on?'on':'',t,n);b.type='button';b.setAttribute('aria-pressed',String(on));b.onclick=()=>{action();render()};return b}
   if(!reuse){
   const head=el('header','','',card);
 
   const tabs=el('nav','','',head);
-  ['概览','模型','额度与活动','排行','报告','外观'].forEach((s,i)=>btn(tabs,s,()=>{
+  ['概览','模型','额度与活动','排行','报告','时段','外观'].forEach((s,pos)=>{
+    const i=[0,1,2,3,4,6,5][pos];
+    btn(tabs,s,()=>{
+    if(i===6&&!prefs.clockDays)prefs.clockDays=span||7;
     tab=i;prefs.detail=null;card.scrollTop=0
-  },tab===i));
+  },tab===i)});
   el('small','scope','本机用量',head);
   if(tab===2){quotaView(btn);return}
   if(tab===4){xiReports(card,data,ctx,prefs,()=>render());if(update)card.scrollTop=oldScroll;return}
@@ -201,6 +208,23 @@ function xiDashboard(root,ctx,appearance,openDay){
   }
   select.onchange=()=>{prefs.detail=null;project=select.value;render()};
   btn(filters,archive?'含归档':'不含归档',()=>{prefs.detail=null;archive=!archive},archive);
+  if(tab===6){
+    xiHourButtons(filters,[['all','全部'],['main','主会话'],['child','子代理']],prefs.clockRole||'all',
+      key=>{prefs.clockRole=key;render()},'会话类型');
+    xiHourPanel(card,data,ctx,prefs,project,archive,openDay,()=>render());
+    const heat=card.querySelector('.clock-heat');
+    if(heat&&lastHeat){
+      if(update)heat.scrollTop=heatScroll;
+      if(control>=0){
+        const item=active.dataset.slot?heat.querySelector('[data-slot="'+active.dataset.slot+'"]'):
+          active.dataset.clockDate?heat.querySelector('[data-clock-date="'+active.dataset.clockDate+'"]'):
+          card.querySelectorAll('button,select')[control];
+        item?.focus({preventScroll:true});
+      }
+    }
+    if(update||lastHeat)card.scrollTop=oldScroll;
+    return;
+  }
   const periods=el('nav','','',filters);
   [0,30,7].forEach(n=>btn(periods,n?n+' 天':'全部',()=>{prefs.detail=null;span=n},span===n));
   }
@@ -253,7 +277,7 @@ function xiDashboard(root,ctx,appearance,openDay){
   foot.textContent=undated?'有 '+exact(undated)+' Token 缺少日期，仅计入全部用量':'仅统计本机记录 · 按本地日期汇总';
  }
 
- let previous='', lastDay='';
+ let previous='', lastDay='', lastHour=-1;
  return {
    update(next,_id,cached=false){
      clearTimeout(waiting);
@@ -265,13 +289,14 @@ function xiDashboard(root,ctx,appearance,openDay){
        else card.setAttribute('data-stale','');
        return;
      }
-     const today=day(new Date());
-     if(next===data&&today===lastDay&&!card.hasAttribute('data-stale'))return;
-     const key=JSON.stringify([next.groups,next.limits,tab===2?next.activity:null,tab===3?next.keys:null,tab===4?next.days:null]);
+     const now=new Date(),today=day(now),hour=now.getHours();
+     if(next===data&&today===lastDay&&(tab!==6||hour===lastHour)&&!card.hasAttribute('data-stale'))return;
+     const key=JSON.stringify([next.groups,tab===6?null:next.limits,tab===2?next.activity:null,tab===3?next.keys:null,tab===4?next.days:null,
+       tab===6?[next.hours,hour]:null]);
      card.removeAttribute('data-stale');
      data=next;
      if(previous===key && today===lastDay)return;
-     previous=key;lastDay=today;
+     previous=key;lastDay=today;lastHour=hour;
      render(true);
    },
    dispose(){clearTimeout(waiting);clearInterval(timer);card.remove()}
