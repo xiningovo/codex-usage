@@ -373,10 +373,10 @@ window.codexPlus.extension(ctx => {
     Promise.resolve().then(()=>{scheduled=false;sync()});
   }
   function loadHome(navigation=false){
-    if(homeJob||ctx.disposed)return;
+    if(homeJob||ctx.disposed)return homeJob?.promise||Promise.resolve(null);
     const job={navigation:navigation===true};
     homeJob=job;
-    Promise.resolve().then(()=>ctx.backend.call('snapshot',{home:true,id:''},{timeout:5500})).then(result=>{
+    job.promise=Promise.resolve().then(()=>ctx.backend.call('snapshot',{home:true,id:''},{timeout:5500})).then(result=>{
       if(ctx.disposed||homeJob!==job)return;
       const value=remember(result);
       primedValue=job.navigation?value:null;
@@ -384,6 +384,7 @@ window.codexPlus.extension(ctx => {
       for(const v of views)if(inHome(v))paint(v,value);
       details.refresh(value);
       prepare();
+      return {state:'ready',at:value?.at||Date.now(),cached:value};
     }).catch(()=>{
       if(ctx.disposed||homeJob!==job)return;
       details.refresh(null);
@@ -392,7 +393,9 @@ window.codexPlus.extension(ctx => {
       preheatAt=Date.now()+5000;
       for(const v of views)if(inHome(v))paint(v,null);
       if(homeVisible())ctx.setTimeout(()=>schedule(),delay+10);
+      return {state:'error'};
     }).finally(()=>{if(homeJob===job)homeJob=null});
+    return job.promise;
   }
   // Only coalesce a snapshot that has just completed for this navigation.
   // An older persisted summary is always a preview. Manual refresh bypasses this.
@@ -631,6 +634,15 @@ window.codexPlus.extension(ctx => {
     openToday(){
       const active=[...views].find(v=>alive(v)&&!v.home)||[...views].find(alive);
       return !!active&&!ctx.disposed&&details.open(active.root);
+    }
+  });
+  // The dragon can request a shared, local preheat without reaching into the
+  // usage renderer. The same in-flight home snapshot is reused by the normal
+  // dashboard path, so a click never starts duplicate Python workers.
+  ctx.provide?.('xiningUsagePreheatV1',{
+    run(){
+      if(ctx.disposed)return Promise.reject(Error('界面已关闭'));
+      return loadHome(false);
     }
   });
   if(canObserveTree)ctx.effect(watchComposers);
