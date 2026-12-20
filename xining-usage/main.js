@@ -498,6 +498,7 @@ window.codexPlus.extension(ctx => {
     container.appendChild(host);
     const v={home,container,host,ui,root,frame,since,click,anchor:timing};
     views.add(v);
+    stabilityMountAt=Date.now();
     let placementObserver;
     const composer=!home && container.closest?.('[data-codex-composer-root]');
     if(composer && typeof MutationObserver==='function' && !canObserveTree){
@@ -608,7 +609,14 @@ window.codexPlus.extension(ctx => {
   barHandle=ctx.registerSlot({slot:'composer.below',render:mount});
   homeHandle=ctx.registerSlot({slot:'home.above',render:mount});
   // Optional read-only SDK service. Return only a daily aggregate, never project or thread metadata.
-  let rollup=null;
+  let rollup=null,stabilityRepairCount=0,stabilityRepairAt=0,stabilityMountAt=0;
+  const stabilityStatus=()=>({
+    home:[...views].some(v=>alive(v)&&v.home),
+    bar:[...views].some(v=>alive(v)&&!v.home),
+    at:stabilityMountAt||null,
+    repairAt:stabilityRepairAt||null,
+    repairs:stabilityRepairCount
+  });
   ctx.provide?.('xiningUsageDailyV1',{
     report(){const value=cached();return value?.days?xiYesterday(value):null},
     previousLayout(){
@@ -643,6 +651,15 @@ window.codexPlus.extension(ctx => {
     run(){
       if(ctx.disposed)return Promise.reject(Error('界面已关闭'));
       return loadHome(false);
+    }
+  });
+  ctx.provide?.('xiningUsageStabilityV1',{
+    version:ctx.manifest?.version||'',
+    status:stabilityStatus,
+    repair(){
+      if(ctx.disposed)return Promise.reject(Error('界面已关闭'));
+      stabilityRepairCount++;stabilityRepairAt=Date.now();repairAt=0;schedule(true);
+      return Promise.resolve(stabilityStatus());
     }
   });
   if(canObserveTree)ctx.effect(watchComposers);
