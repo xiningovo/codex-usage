@@ -9,14 +9,17 @@ const compact=n=>n==null?'—':shortNumber.format(n);
 const pct=n=>n==null?'—':(n*100).toFixed(1)+'%';
 const exact=n=>n==null?'—':fullNumber.format(n);
  const day=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-function xiAccountTotals(data,project,archive,cutoff,today){
+function xiAccountTotals(data,project,archive,cutoff,today,directOnly=false){
  const accept=g=>g&&(!project||g[0]===project)&&(archive||!g[1]);
- const slots=Array.from({length:5},(_,slot)=>({slot,tok:0,out:0,input:0,known:0,hits:0,count:0,days:new Map()}));
- function add(d,i,t,input,known,hits,out,n){
+ const slots=Array.from({length:5},(_,slot)=>({slot,tok:0,out:0,input:0,known:0,hits:0,count:0,estimated:0,days:new Map()}));
+ function add(d,i,t,input,known,hits,out,n,source=0){
+   if(directOnly&&source===1){i=0;source=0}
    const a=slots[i];if(!a||d<cutoff||d>today||!t)return;
    a.tok+=t;a.out+=out;a.input+=input;a.known+=known;a.hits+=hits;a.count+=n;
-   const row=a.days.get(d)||[d,i,0,0,0,0,0,0,0];
-   [t,input,known,hits,known-hits,out,n].forEach((v,j)=>row[j+2]+=v);
+   const inferred=source===1?t:0;
+   a.estimated+=inferred;
+   const row=a.days.get(d)||[d,i,0,0,0,0,0,0,0,0];
+   [t,input,known,hits,known-hits,out,n,inferred].forEach((v,j)=>row[j+2]+=v);
    a.days.set(d,row);
  }
  for(const [g,r,...values] of data.accounts||[]){
@@ -27,14 +30,25 @@ function xiAccountTotals(data,project,archive,cutoff,today){
    for(const r of group[3])if(!r[0])add('',0,r[3],0,0,0,0,0);
  }
  const total=slots.reduce((n,a)=>n+a.tok,0);
- return {slots,total,assigned:total-slots[0].tok};
+ return {slots,total,assigned:total-slots[0].tok,estimated:slots.reduce((n,a)=>n+a.estimated,0)};
 }
 function xiAccounts(card,data,ctx,project,archive,cutoff,today,prefs,refresh){
  if(!data.audit||!data.accounts){el('p','','正在核对本机账号记录…',card);return}
- const {slots,total,assigned}=xiAccountTotals(data,project,archive,cutoff,today);
+ const direct=!!prefs.directOnly;
+ const {slots,total,assigned,estimated}=xiAccountTotals(data,project,archive,cutoff,today,direct);
  const head=el('div','trendhead acct-heading','',card);
  el('b','','按账号统计',head);
  el('span','','已匹配 '+pct(total?assigned/total:null)+' · '+exact(total)+' Token',head);
+ if(data.audit.ccAvailable||direct){
+   const source=el('div','trendhead acct-source','',card);
+   const nav=el('nav','','',source);
+   for(const [flag,title] of [[false,'含历史推断'],[true,'仅快照']]){
+     const button=xiBtn(nav,title,()=>{prefs.directOnly=flag;refresh()},direct===flag);
+     button.setAttribute('aria-pressed',String(direct===flag));
+   }
+   const amount=el('small','','快照 '+compact(assigned-estimated)+' · 历史推断 '+compact(estimated),source);
+   amount.title='周额度快照 '+exact(assigned-estimated)+' Token · CC Switch 交叉推断 '+exact(estimated)+' Token';
+ }
  const ordered=[...slots.slice(1),slots[0]];
  const label=i=>i?'账号 '+i:'未归属';
  const selected=prefs.account??-1;
@@ -55,6 +69,7 @@ function xiAccounts(card,data,ctx,project,archive,cutoff,today,prefs,refresh){
    const percent=pct(total?a.tok/total:null);
    for(const text of [a.tok?compact(a.tok):'—',percent,a.count?compact(a.out):'—',pct(a.known?a.hits/a.known:null)])el('span','',text,b);
    b.title=label(a.slot)+' · '+exact(a.tok)+' Token · 输出 '+exact(a.out)+' · 已缓存 '+exact(a.hits)+' / '+exact(a.known)+' · 点击查看每日明细';
+   if(a.slot)b.title+='\n快照 '+exact(a.tok-a.estimated)+' · 历史推断 '+exact(a.estimated);
  }
  const rows=(selected<0?ordered:[slots[selected]]).flatMap(a=>[...a.days.values()]).sort((a,b)=>b[0].localeCompare(a[0])||a[1]-b[1]);
  if(selected>=0){
@@ -64,15 +79,17 @@ function xiAccounts(card,data,ctx,project,archive,cutoff,today,prefs,refresh){
    const list=el('div','acct-days','',card);
    if(!rows.length)el('small','','该范围没有可核对的记录',list);
    const max=Math.max(1,...rows.map(r=>r[2]));
-   for(const [date,,tok,,known,hit] of rows){
+   for(const [date,,tok,,known,hit,,,,inferred] of rows){
      const item=el('div','acct-day','',list);item.dataset.account=selected;
+     if(selected)item.title='快照 '+exact(tok-inferred)+' · 历史推断 '+exact(inferred);
      el('span','',date||'日期未知',item);el('i','','',item).style.width=tok*100/max+'%';
      el('b','',exact(tok),item);el('span','',pct(known?hit/known:null),item);
    }
  }
- el('div','report-note',data.audit.linked?
-   '按每笔新增用量的每周重置时间匹配账号，编号与小白龙一致。缺少快照或无法唯一匹配的用量归入「未归属」。':
-   '缺少四个已绑定账号的本机周额度快照。用量暂列为「未归属」，总量保留。',card);
+ el('div','report-note',!data.audit.linked?'缺少四个已绑定账号的周额度快照。用量暂列为「未归属」，总量保留。':
+   direct?'只按周额度快照匹配，历史推断已移至「未归属」。':
+   data.audit.ccAvailable?'历史推断用 CC Switch 多次切换与不同 5 小时窗口交叉核对周重置时间。证据不足的用量保留在「未归属」。':
+   '未取得可核对的 CC Switch 历史。仅按周额度快照匹配，编号与小白龙一致。',card);
  xiDataSave(card,ctx,'accounts',rows,selected<0?'全部账号每日明细':label(selected)+'每日明细');
 }
 function xiAudit(card,data,prefs,recalculate,refresh){
@@ -100,9 +117,16 @@ function xiAudit(card,data,prefs,recalculate,refresh){
  el('small','',new Date(audit.checkedAt).toLocaleString('zh-CN'),roll);
  const group=el('div','audit-lines','',card);
  const entries=[['本机总量',data.total,'含归档与子代理'],['每日合计',dated,'按本地日期汇总'],
-   ['小时合计',hours,'仅计有日期的增量'],['缺少日期',undated,'仅计入本机总量'],['账号未归属',unassigned,'含缺少快照的记录']];
+   ['小时合计',hours,'仅计有日期的增量'],['缺少日期',undated,'仅计入本机总量'],
+   ['周快照匹配',assigned-(audit.ccMatched||0),'按周额度重置时间'],
+   ['历史推断',audit.ccMatched||0,'CC Switch 交叉核对'],['账号未归属',unassigned,'缺少记录或无法核对']];
  for(const [label,n,about] of entries){
    const row=el('div','audit-row','',group);el('span','',label,row);el('b','',exact(n),row);el('small','',about,row);
+ }
+ if(unassigned&&audit.ccAvailable&&Number.isSafeInteger(audit.ccUnresolved)){
+   const missing=unassigned-undated-audit.ccUnresolved;
+   el('div','audit-issue','未归属明细 · 缺少有效双周期记录 '+exact(missing)+' · 周期无法核对 '+exact(audit.ccUnresolved)+
+     (undated?' · 日期未知 '+exact(undated):'')+' Token',card);
  }
  const checks=[['gaps','续接日志缺少前段，仅按已知增量分配日期'],['unreadable','日志不可用，保留索引总量'],
    ['different','索引与日志总量不同，保留较大值。工作中可稍后重算'],['invalid','记录格式异常，已跳过'],['backwards','累计量回退，未重复计入']];
@@ -393,7 +417,7 @@ function xiDashboard(root,ctx,appearance,openDay,recalculate){
      const now=new Date(),today=day(now),hour=now.getHours();
      if(next===data&&today===lastDay&&(![4,6].includes(tab)||hour===lastHour)&&!card.hasAttribute('data-stale'))return;
      const key=JSON.stringify([next.groups,tab===6?null:next.limits,tab===2?next.activity:null,tab===3?next.keys:null,tab===4?next.days:null,
-       tab===6||tab===4?[next.hours,hour]:null,tab===7?[next.accounts,next.audit?.linked]:null,tab===8?next.audit:null]);
+       tab===6||tab===4?[next.hours,hour]:null,tab===7?[next.accounts,next.audit?.linked,next.audit?.ccAvailable]:null,tab===8?next.audit:null]);
      card.removeAttribute('data-stale');
      data=next;
      if(previous===key && today===lastDay)return;

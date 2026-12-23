@@ -11,6 +11,8 @@ const xiTheme = `
  .acct-heading{margin:12px 0 7px}
  .acct-heading b{font-size:13px}
  .acct-heading>span{color:var(--muted);font-size:11.5px}
+ .acct-source{margin:6px 0;flex-wrap:wrap;gap:5px}
+ .acct-source small{font-size:11px;color:var(--muted);white-space:normal}
  [data-account="0"]{--slot:color-mix(in srgb,currentColor 34%,var(--base))}
  [data-account="1"]{--slot:var(--accent)}
  [data-account="2"]{--slot:light-dark(#16866e,#58c6b3)}

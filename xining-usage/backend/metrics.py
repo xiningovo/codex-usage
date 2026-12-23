@@ -2,9 +2,10 @@
 from pathlib import Path
 from collections import Counter, defaultdict
 from functools import lru_cache
+from bisect import bisect_right
 from contextlib import closing, contextmanager
 from datetime import datetime,date
-import os, sqlite3, json, io, hashlib, time, tempfile
+import os, sqlite3, json, io, hashlib, time, tempfile, re
 import zstandard as zstd
 from segments import events as segment_events, header, lineage, inherited, FIELDS
 home=Path(os.getenv('CODEX_HOME') or (Path.home()/'.codex')).resolve()
@@ -153,7 +154,7 @@ def _increments(values,prior,step):
     known=inputs if inputs is not None and hits is not None and hits<=inputs else 0
     return tokens,inputs or 0,known,hits if known else 0,out or 0
 
-def account_windows():
+def account_windows(binding=None):
     """Local, explicitly bound weekly reset times only. No account names or login state."""
     try:
         root=Path(os.environ['LOCALAPPDATA'])/'XiningWidgets/direct/warmup/cc-stack-v1'
@@ -189,6 +190,7 @@ def account_windows():
                     try:os.replace(f.name,path)
                     finally:Path(f.name).unlink(missing_ok=True)
                 except OSError:pass
+        if binding is not None:binding.append(marker)
         return tuple(sorted(samples))
     except (KeyError,OSError,sqlite3.Error,ValueError,TypeError):
         return ()
@@ -202,23 +204,150 @@ def _window_index(links):
     return result
 
 
-def account_slot(rate,when,links):
-    if not links or not isinstance(rate,dict) or rate.get('limit_id')!='codex':return 0
-    weeks=[v for k in ('primary','secondary') if isinstance(v:=rate.get(k),dict)
-           and v.get('window_minutes')==10080]
-    if len(weeks)!=1:return 0
-    t=weeks[0].get('resets_at')
-    used=weeks[0].get('used_percent')
-    if (type(t) is not int or not 0<t-when<=604802 or type(used) not in (int,float)
+def _reset(rate,when,minutes):
+    if not isinstance(rate,dict) or rate.get('limit_id')!='codex':return 0
+    values=[v for k in ('primary','secondary') if isinstance(v:=rate.get(k),dict)
+            and v.get('window_minutes')==minutes]
+    if len(values)!=1:return 0
+    t=values[0].get('resets_at')
+    used=values[0].get('used_percent')
+    if (type(t) is not int or not 0<t-when<=minutes*60+2 or type(used) not in (int,float)
             or not 0<=used<=100):return 0
-    slots=_window_index(links).get(t,())
+    return t
+
+def _direct_slot(t,links):
+    slots=_window_index(links).get(t,()) if t else ()
     return next(iter(slots)) if len(slots)==1 else 0
+
+def account_slot(rate,when,links):
+    return _direct_slot(_reset(rate,when,10080),links)
+
+# CC Switch records successful provider changes, not the actual account of a
+# request already in flight. Use a switch only to corroborate a weekly window.
+_SWITCH=re.compile(r'\[(\d{4}-\d\d-\d\d)\]\[(\d\d:\d\d:\d\d)\]\[INFO\]'
+                   r'\[cc_switch_lib::services::provider\] \[SWITCH\] codex 切到 (.+?) 完成')
+
+def _cc_providers(root,marker):
+    # Match the exact four route bindings and order used by the quota snapshots.
+    # No OAuth files, settings_config, request payloads or account names.
+    state=root/'live-state.json'
+    if state.stat().st_size>1048576:return {}
+    stack=json.loads(state.read_bytes())['apps']['claude']['stack']
+    with closing(sqlite3.connect((root/'cc-switch.db').as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
+        db.execute('BEGIN')
+        port,=db.execute("SELECT listen_port FROM proxy_config WHERE app_type='claude'").fetchone()
+        bindings=db.execute("""
+            SELECT app_type,id,json_extract(meta,'$.authBinding.accountId') FROM providers
+            WHERE ((app_type='claude' AND name GLOB 'Dragon Warm [1234]' AND category='third_party')
+             OR (app_type='codex' AND category='official'))
+             AND json_extract(meta,'$.authBinding.source')='managed_account'
+             AND json_extract(meta,'$.authBinding.authProvider')='codex_oauth'
+            ORDER BY name""").fetchall()
+    rows=[(pid,a) for app,pid,a in bindings if app=='claude']
+    slots={a:i for i,(_,a) in enumerate(rows,1)}
+    official={pid:a for app,pid,a in bindings if app=='codex'}
+    if (len(rows)!=4 or len(slots)!=4 or len(official)!=4 or not all(slots) or
+        set(official.values())!=set(slots) or set(stack['members'])!={p for p,_ in rows}):return {}
+    keys={v:k for k,v in stack['keys'].items()}
+    models=['ccs-claude-'+keys[p]+'--gpt-6-luna' for p,_ in rows]
+    pin=hashlib.sha256(json.dumps([rows,models,port],sort_keys=True).encode()).hexdigest()
+    if marker!=pin.encode():return {}
+    return {pid:slots[a] for pid,a in official.items()}
+
+def _cc_switches(root,marker):
+    """Keep only local timestamps and anonymous slot numbers. Zero closes a span."""
+    try:
+        providers=_cc_providers(root,marker)
+        if not providers:return ()
+        changes={}
+        with (root/'logs/cc-switch.log').open('rb') as log:
+            if log.seek(0,2)>8*1024*1024:
+                log.seek(-8*1024*1024,2)
+                log.readline()
+            else:log.seek(0)
+            for line in log:
+                if b'[SWITCH] codex ' not in line:continue
+                match=_SWITCH.fullmatch(line.decode('utf8','replace').rstrip())
+                if not match:continue
+                ts=int(datetime.fromisoformat(match[1]+'T'+match[2]).timestamp())
+                slot=providers.get(match[3],0)
+                changes[ts]=slot if changes.get(ts,slot)==slot else 0
+        # A login observed without a completed provider change is a boundary
+        # only. Never use the fingerprint, infer the new account or extend a span.
+        login=root/'codex-login-history.json'
+        if login.is_file():
+            if login.stat().st_size>262144:return ()
+            for entry in json.loads(login.read_bytes()):
+                ms=entry['sinceMs']
+                if type(ms) is not int or ms<=0:return ()
+                at=ms//1000
+                if not any(t in changes for t in range(at-2,at+3)):changes[at]=0
+        return tuple(sorted(changes.items())) if any(changes.values()) else ()
+    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,sqlite3.Error):
+        return ()
+
+def _infer_weeks(samples,links,switches):
+    """Learn only repeated reset boundaries. Never infer a slot from time alone."""
+    if not switches or not links:return {}
+    windows=_window_index(links)
+    controls=defaultdict(set)
+    spans=defaultdict(dict)
+    seen=defaultdict(set)
+    conflicts=set()
+    for t,start,week,hour in samples:
+        i=bisect_right(switches,(t,5))-1
+        if i<0:continue
+        at,slot=switches[i]
+        if (not slot or start<at+5 or t-at<60 or t-at>43200 or
+                i+1<len(switches) and switches[i+1][0]-t<=10):continue
+        if week in windows:
+            if windows[week]=={slot}:controls[slot].add(t)
+            elif t-at<=1800:conflicts.add(slot)
+            continue
+        if t-at>1800:continue
+        seen[week].add(slot)
+        spans[week,slot,at][t]=hour
+    # Direct observations must independently confirm the live slot mapping.
+    # Votes are independent switch sessions, never individual token counts.
+    votes=defaultdict(list)
+    for (week,slot,at),points in spans.items():
+        if (slot in conflicts or len(controls[slot])<5 or len(points)<5 or
+                max(points)-min(points)<30):continue
+        votes[week,slot].append((at,sorted(points.values())[len(points)//2]))
+    inferred=defaultdict(set)
+    for (week,slot),sessions in votes.items():
+        # The first five-hour window must actually have ended by the later
+        # switch. Small shifts in a reset clock cannot supply a second vote.
+        if len(sessions)<2 or min(h for _,h in sessions)+2>=max(at for at,_ in sessions):continue
+        # Reject ambiguous evidence, including nearby reset times within the
+        # clock tolerance. A direct observation is never overwritten.
+        if any((seen.get(w,set())|windows.get(w,set()))-{slot} for w in range(week-4,week+5)):continue
+        for w in range(week-2,week+3):
+            if w not in windows:inferred[w].add(slot)
+    return {w:next(iter(matches)) for w,matches in inferred.items() if len(matches)==1}
+
+def _reconcile(extra,samples,links,marker):
+    switches=_cc_switches(Path.home()/'.cc-switch',marker) if marker and links else ()
+    weeks=_infer_weeks(samples,links,switches)
+    recovered=unresolved=0
+    for row in extra['accounts']:
+        week=row.pop()
+        indirect=0 if row[2] else weeks.get(week,0)
+        if indirect:
+            row[2]=indirect
+            recovered+=row[3]
+        elif not row[2] and week:
+            unresolved+=row[3]
+        row.append(int(bool(indirect)))
+    extra['audit']['ccMatched']=recovered
+    extra['audit']['ccUnresolved']=unresolved
+    extra['audit']['ccAvailable']=bool(switches)
 
 
 @lru_cache(180)
 def _ledger(parts,links=None):
     days=defaultdict(Counter);last=[0]*4;model=None;limits=None;activity=[];spans=[];start=None
-    hours={};accounts={};issues=Counter()
+    hours={};accounts={};issues=Counter();samples=[]
     anchor=None
     unknown=parts[0].continued
     for e in segment_events(parts):
@@ -295,8 +424,13 @@ def _ledger(parts,links=None):
                 if links is not None:
                     # Never credit accumulated catch-up to the latest account.
                     exact=type(step.get('total_tokens')) is int and step['total_tokens']==tok
-                    slot=account_slot(rate,int(moment.timestamp()),links) if exact else 0
-                    named=accounts.setdefault((d,model,slot),[0]*6)
+                    t=int(moment.timestamp())
+                    week=_reset(rate,t,10080) if exact and links else 0
+                    slot=_direct_slot(week,links)
+                    hour=_reset(rate,t,300) if week else 0
+                    if week and hour and start and start<=t+1:
+                        samples.append((t,int(start),week,hour))
+                    named=accounts.setdefault((d,model,slot,week if hour and not slot else 0),[0]*6)
                     for idx,amount in enumerate((tok,inputs,known,cached,out,1)):named[idx]+=amount
                 output=out-(inherited_output(info) if not last[0] else 0)
                 if start is not None and output>0:
@@ -310,7 +444,7 @@ def _ledger(parts,links=None):
         except (KeyError,ValueError,TypeError,AttributeError,OverflowError,OSError):
             issues['invalid']+=1
     result=dict(days),limits,tuple(activity),tuple(spans),last[0],hours
-    return result if links is None else (*result,accounts,issues)
+    return result if links is None else (*result,accounts,issues,samples)
 
 def scan(db,with_activity=False,extra=None):
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=1)) as c:
@@ -342,7 +476,8 @@ def scan(db,with_activity=False,extra=None):
             except (sqlite3.Error,ValueError):counts.update(history[part.key])
         return counts or history.get(tid)
     inspect=extra is not None and 'accounts' in extra
-    links=account_windows() if inspect else None
+    binding=[];samples=[]
+    links=account_windows(binding) if inspect else None
     ahead={}
     if inspect:extra['audit']['linked']=bool(links)
     for path,cwd,model,arch,src,tokens,tid,created in rows:
@@ -351,7 +486,8 @@ def scan(db,with_activity=False,extra=None):
         try:
             parts=lineage(log_file(path),tid)
             if inspect:
-                days,lim,activity,spans,latest,hours,accounts,issues=_ledger(parts,links)
+                days,lim,activity,spans,latest,hours,accounts,issues,proof=_ledger(parts,links)
+                samples.extend(proof)
                 extra['audit'].update(issues)
                 if parts[0].continued:extra['audit']['gaps']+=1
             else:days,lim,activity,spans,latest,hours=_ledger(parts)
@@ -380,9 +516,10 @@ def scan(db,with_activity=False,extra=None):
             extra['hours'].extend([len(records),rows_by_key[d,m],hour,*values]
                                   for (d,m,hour),values in hours.items())
             if inspect:
-                extra['accounts'].extend([len(records),rows_by_key[d,m],slot,*values]
-                                         for (d,m,slot),values in accounts.items())
+                extra['accounts'].extend([len(records),rows_by_key[d,m],slot,*values,week]
+                                         for (d,m,slot,week),values in accounts.items())
         if days:records.append((cwd or '',model,arch,'subagent' in (src or ''),days))
+    if inspect:_reconcile(extra,samples,links,binding[0] if binding else None)
     # The index was read before scanning. During a live turn a newer log
     # entry can already have reached SQLite by the time the scan finishes.
     if ahead:
