@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 
 // Only bounded, validated statistics. The renderer cannot supply headers or a file path.
 const schemas={
- accounts:['本地日期','账号编号（0为未归属）','Token','输入Token','有缓存记录的输入','缓存命中','未命中','输出Token','增量笔数','其中历史推断Token'],
+ accounts:['本地日期','账号编号','Token','输入Token','有缓存记录的输入','缓存命中','未命中','输出Token','增量笔数','其中历史推断Token'],
  hours:['本地日期','起始小时','Token','输入Token','有缓存记录的输入','缓存命中','未命中','输出Token','增量笔数'],
  calendar:['日期','Token','消息','有缓存记录的输入','缓存命中','未命中','完成轮数','活跃秒数'],
  models:['模型','Token','输出Token','有缓存记录的输入','缓存命中','采样输出Token','采样毫秒','采样数','输出速度tok/s','命中率%','缓存未命中','用量占比%','相对均速倍数'],
@@ -37,10 +37,14 @@ export async function exportReport({format,rows,image,kind='calendar'}={},base=h
        content.toString('ascii',12,16)!=='IHDR'||content.toString('hex',content.length-8)!=='49454e44ae426082')throw Error('图片格式不符');
   }else{
     if(typeof kind!=='string'||!Object.hasOwn(schemas,kind))throw Error('不支持的数据类型');
-    const header=schemas[kind];
+    const header=schemas[kind].slice();
     if(!Array.isArray(rows)||!rows.length||rows.length>(kind==='accounts'?20000:4000)||rows.some(r=>!Array.isArray(r)||
        r.length!==header.length||!header.every((_,i)=>valid(kind,r[i],i))||
        kind==='accounts'&&(r[9]>r[2]||!r[1]&&r[9]!==0)))throw Error('统计数据格式不符');
+    if(kind==='accounts'){
+      header.push('账号分组');
+      rows=rows.map(r=>[...r,r[1]?'账号 '+r[1]:'Other']);
+    }
     content=format==='json'?JSON.stringify(rows.map(row=>Object.fromEntries(header.map((k,i)=>[k,row[i]]))),null,2):
       '\uFEFF'+[header,...rows].map(r=>r.join(',')).join('\r\n')+'\r\n';
   }

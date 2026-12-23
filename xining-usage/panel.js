@@ -50,7 +50,7 @@ function xiAccounts(card,data,ctx,project,archive,cutoff,today,prefs,refresh){
    amount.title='周额度快照 '+exact(assigned-estimated)+' Token · CC Switch 交叉推断 '+exact(estimated)+' Token';
  }
  const ordered=[...slots.slice(1),slots[0]];
- const label=i=>i?'账号 '+i:'未归属';
+ const label=i=>i?'账号 '+i:'Other';
  const selected=prefs.account??-1;
  const strip=el('div','acct-strip','',card);
  for(const a of ordered){
@@ -86,10 +86,10 @@ function xiAccounts(card,data,ctx,project,archive,cutoff,today,prefs,refresh){
      el('b','',exact(tok),item);el('span','',pct(known?hit/known:null),item);
    }
  }
- el('div','report-note',!data.audit.linked?'缺少四个已绑定账号的周额度快照。用量暂列为「未归属」，总量保留。':
-   direct?'只按周额度快照匹配，历史推断已移至「未归属」。':
-   data.audit.ccAvailable?'历史推断用 CC Switch 多次切换与不同 5 小时窗口交叉核对周重置时间。证据不足的用量保留在「未归属」。':
-   '未取得可核对的 CC Switch 历史。仅按周额度快照匹配，编号与小白龙一致。',card);
+ el('div','report-note',!data.audit.linked?'缺少四个已绑定账号的周额度快照。全部用量归入 Other。':
+   direct?'只按周额度快照匹配。历史推断和其他无法匹配的用量归入 Other。':
+   data.audit.ccAvailable?'历史推断用 CC Switch 多次切换与不同 5 小时窗口交叉核对周重置时间。证据不足的用量归入 Other。':
+   '未取得可核对的 CC Switch 历史。仅按周额度快照匹配，其余用量归入 Other。',card);
  xiDataSave(card,ctx,'accounts',rows,selected<0?'全部账号每日明细':label(selected)+'每日明细');
 }
 function xiAudit(card,data,prefs,recalculate,refresh){
@@ -119,13 +119,13 @@ function xiAudit(card,data,prefs,recalculate,refresh){
  const entries=[['本机总量',data.total,'含归档与子代理'],['每日合计',dated,'按本地日期汇总'],
    ['小时合计',hours,'仅计有日期的增量'],['缺少日期',undated,'仅计入本机总量'],
    ['周快照匹配',assigned-(audit.ccMatched||0),'按周额度重置时间'],
-   ['历史推断',audit.ccMatched||0,'CC Switch 交叉核对'],['账号未归属',unassigned,'缺少记录或无法核对']];
+   ['历史推断',audit.ccMatched||0,'CC Switch 交叉核对'],['Other',unassigned,'缺少记录或无法核对']];
  for(const [label,n,about] of entries){
    const row=el('div','audit-row','',group);el('span','',label,row);el('b','',exact(n),row);el('small','',about,row);
  }
  if(unassigned&&audit.ccAvailable&&Number.isSafeInteger(audit.ccUnresolved)){
    const missing=unassigned-undated-audit.ccUnresolved;
-   el('div','audit-issue','未归属明细 · 缺少有效双周期记录 '+exact(missing)+' · 周期无法核对 '+exact(audit.ccUnresolved)+
+   el('div','audit-issue','Other 明细 · 缺少有效双周期记录 '+exact(missing)+' · 周期无法核对 '+exact(audit.ccUnresolved)+
      (undated?' · 日期未知 '+exact(undated):'')+' Token',card);
  }
  const checks=[['gaps','续接日志缺少前段，仅按已知增量分配日期'],['unreadable','日志不可用，保留索引总量'],
