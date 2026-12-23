@@ -76,80 +76,102 @@ function xiReportImage(r,title,comparison){
 // Display exact local calendar boundaries; never project an unfinished period.
 function xiCompare(data,kind,offset=0,now=new Date()){
  const period=xiPeriod(data,kind,offset,now);
- const same=kind==='week'?52:12;
+ const same=kind==='week'?52:kind==='day'?7:12;
  const periodAt=(back)=>xiPeriod(data,kind,offset-back,now);
  const sum=rows=>rows.reduce((s,r)=>s+r[1],0);
  function compare(base){
-   const n=offset===0?Math.min(period.rows.length,base.rows.length):period.rows.length;
-   const current=period.rows.slice(0,n), prior=offset===0?base.rows.slice(0,n):base.rows;
-   const range=a=>a[0][0]+' 至 '+a.at(-1)[0];
-   return {value:sum(current),base:sum(prior),range:range(current),prior:range(prior),
-     change:sum(prior)?xiChange(sum(current),sum(prior)):'暂无对比基准',n};
+   const n=Math.min(period.rows.length,base.rows.length);
+   const current=period.rows.slice(0,n),prior=base.rows.slice(0,n);
+   const range=a=>a.length===1?a[0][0]:a[0][0]+' 至 '+a.at(-1)[0];
+   const cut=!offset&&n===period.rows.length&&Array.isArray(data.hours)?now.getHours():24;
+   function aligned(rows){
+     if(cut===24)return sum(rows);
+     const date=rows.at(-1)[0];
+     let value=sum(rows.slice(0,-1));
+     for(const [g,r,h,t] of data.hours)if(h<cut&&data.groups[g]?.[3]?.[r]?.[0]===date)value+=t;
+     return value;
+   }
+   const value=aligned(current),priorValue=aligned(prior);
+   return {value,base:priorValue,range:range(current),prior:range(prior),cut,
+     first:prior[0][0],last:prior.at(-1)[0],
+     change:priorValue?xiChange(value,priorValue):cut===0&&n===1?'暂无完整小时':'暂无对比基准',n};
  }
  return {period,previous:compare(periodAt(1)),year:compare(periodAt(same))};
 }
 function xiTrendSeries(data,kind,offset=0,now=new Date()){
- const count=kind==='week'?8:12;
+ const count=kind==='week'?8:kind==='day'?14:12;
  return Array.from({length:count},(_,i)=>{
    const step=offset+i+1-count;
    const {period,previous,year}=xiCompare(data,kind,step,now);
    return {step,period,previous,year};
  });
 }
-function xiDataSave(parent,ctx,kind,rows){
+function xiDataSave(parent,ctx,kind,rows,label){
  const actions=el('div','actions data-save','',parent);
- const status=el('small','','导出'+({models:'模型对比',speeds:'速度采样',periods:'周期趋势',hours:'按小时统计'})[kind],actions);
+ const title=label||({models:'模型对比',speeds:'速度采样',periods:'周期趋势',hours:'按小时统计'})[kind];
+ const status=el('small','','',actions);
+ const caption=()=>{status.textContent='导出'+title+' · '+rows.length+' 条'};
+ caption();
  status.setAttribute('role','status');
  for(const format of ['csv','json']){
    const b=xiBtn(actions,format.toUpperCase(),async()=>{
      if(b.disabled)return;
-     b.disabled=true;
+     b.disabled=true;status.textContent='正在导出…';
      try{
-       const result=await ctx.backend.call('saveReport',{kind,format,rows},{timeout:12000});
-       status.textContent='已保存至 Downloads / Codex-Usage / '+result.name;
+       const snapshot=rows.slice();
+       const result=await ctx.backend.call('saveReport',{kind,format,rows:snapshot},{timeout:12000});
+       status.textContent='已保存 '+snapshot.length+' 条至 Downloads / Codex-Usage / '+result.name;
      }catch{status.textContent='未能保存，请检查数据和下载目录权限'}
      finally{b.disabled=false}
    });
    b.disabled=!rows.length;
  }
+ return caption;
 }
 function xiTrendPanel(card,data,ctx,prefs,refresh){
- const {period:kind,offset}=prefs, weekly=kind==='week';
- const periods=xiTrendSeries(data,kind,offset);
+ const {period:kind,offset}=prefs, weekly=kind==='week',daily=kind==='day';
+ const periods=xiTrendSeries(data,kind,offset,prefs.now);
  const previous=prefs.reference!=='year';
- const ref=previous?'previous':'year',name=previous?'上期':weekly?'52 周前':'去年同月';
+ const ref=previous?'previous':'year',name=previous?'上期':daily?'上周同日':weekly?'52 周前':'去年同月';
  const head=el('div','trendhead','',card);
- el('b','',weekly?'近 8 周用量':'近 12 个月用量',head);
+ el('b','',daily?'近 14 天用量':weekly?'近 8 周用量':'近 12 个月用量',head);
  const nav=el('nav','','',head);
- for(const [k,title] of [['previous','较上期'],['year',weekly?'较 52 周前':'较去年同月']])
+ for(const [k,title] of [['previous',daily?'较昨日':'较上期'],['year',daily?'较上周同日':weekly?'较 52 周前':'较去年同月']])
    xiBtn(nav,title,()=>{prefs.reference=k;refresh()},k===ref);
  const read=el('div','trend-label period-caption','',card);
  const grid=el('div','periods','',card);
- const high=Math.max(1,...periods.flatMap(v=>[v.period.tok,v[ref].base]));
+ const high=Math.max(1,...periods.flatMap(v=>[v[ref].value,v[ref].base]));
  const select=i=>{
    const v=periods[i],base=v[ref];
-   read.textContent=v.period.range+' · '+exact(v.period.tok)+' Token · '+(base.base?'较'+name+' '+base.change:name+'暂无对比基准');
+   read.textContent=v.period.range+' · '+exact(base.value)+' / '+exact(base.base)+' Token · '+name+' '+base.change;
    read.title=base.range+'（'+exact(base.value)+'） 对比 '+base.prior+'（'+exact(base.base)+'）';
  };
  periods.forEach((v,i)=>{
    const r=v.period,base=v[ref];
    const b=xiBtn(grid,'',()=>{prefs.offset=v.step;refresh()},v.step===offset);
    b.onmouseenter=b.onfocus=()=>select(i);
-   b.title=r.range+' · '+exact(r.tok)+' Token\n'+name+' '+base.prior+' · '+exact(base.base)+' Token\n点击查看这期报告';
+   b.title=base.range+' · '+exact(base.value)+' Token\n'+name+' '+base.prior+' · '+exact(base.base)+' Token\n'+
+     (base.cut<24?'末日比较至 '+base.cut+':00 · ':'')+'点击查看这期报告';
    b.setAttribute('aria-label',b.title);
+   b.onkeydown=e=>{
+     const j={ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:periods.length-1}[e.key];
+     if(j!=null){e.preventDefault();grid.children[Math.max(0,Math.min(periods.length-1,j))]?.focus()}
+   };
    const bars=el('span','','',b);
    for(const n of [base.value,base.base])el('i','','',bars).style.height=(n?Math.max(2,n/high*100):0)+'%';
    const start=r.rows[0][0];
-   el('small','',weekly?start.slice(5).replace('-','/'):String(+start.slice(5,7))+'月',b);
+   el('small','',daily?start.slice(8):weekly?start.slice(5).replace('-','/'):String(+start.slice(5,7))+'月',b);
  });
  grid.onmouseleave=()=>select(periods.length-1);
  select(periods.length-1);
  const selected=periods.at(-1)[ref];
  const note=el('div','report-note','实色为各期对比用量，浅色为'+name+'。点击柱组查看该期。',card);
  note.append(' 对比基准 '+selected.prior+' · '+exact(selected.base)+' Token。');
- if(!offset)note.append(' 本期截至今天，按前 '+selected.n+' 天比较，今天尚未结束。');
+ if(!daily)note.append(' 两期各取前 '+selected.n+' 天。');
+ if(selected.cut<24)note.append(' 两期末日比较到 '+selected.cut+':00，总量包含当前小时。');
  xiDataSave(card,ctx,'periods',periods.map(({period:p,previous:a,year:b})=>[
-   p.rows[0][0],p.rows.at(-1)[0],p.tok,p.messages,a.n,a.value,a.base,b.n,b.value,b.base]));
+   p.rows[0][0],p.rows.at(-1)[0],p.tok,p.messages,a.n,a.value,a.base,b.n,b.value,b.base,
+   a.first,a.last,a.cut,b.first,b.last,b.cut]));
 }
 function xiModelRows(data,project,archive,cutoff,today){
  const entries=new Map();
@@ -180,17 +202,29 @@ function xiModels(card,data,ctx,project,archive,cutoff,today,prefs,refresh){
     xiBtn(nav,s,()=>{prefs.sort=i;refresh()},sort===i);
  rows.sort((a,b)=>(b[sort]??-1)-(a[sort]??-1)||b[1]-a[1]);
  const max=Math.max(...rows.map(r=>r[8]||0),1);
+ const weighted=rows.reduce((a,r)=>[a[0]+r[3],a[1]+r[4],a[2]+r[5],a[3]+r[6]],[0,0,0,0]);
+ const baseline=weighted[3]?weighted[2]*1000/weighted[3]:null;
+ const hitRate=weighted[0]?weighted[1]/weighted[0]:null;
+ el('div','model-baseline','加权平均 '+(baseline==null?'—':baseline.toFixed(1)+' tok/s')+'　整体命中 '+pct(hitRate)+'　共 '+rows.length+' 个模型',card);
  for(const [model,tok,out,known,hit,measured,ms,n,speed,cache] of rows){
    const block=el('div','model-item','',card),line=el('div','trendhead','',block);
    el('b','',model,line).title=model;
    el('b','',speed==null?'暂无速度':speed.toFixed(1)+' tok/s',line);
-   const bar=el('div','model-meter','',block);
-   el('i','','',bar).style.width=(speed||0)*100/max+'%';
-   el('div','model-numbers',compact(tok)+' Token · 占 '+pct(tok/total)+' · 输出 '+compact(out)+' · 命中 '+(cache==null?'—':cache.toFixed(1)+'%')+' · '+n+' 次采样',block);
+   const meters=el('div','model-bars','',block);
+   for(const [name,ratio,value] of [['速度',speed==null?null:speed/max,speed==null||!baseline?'—':(speed/baseline).toFixed(2)+'× 均速'],
+       ['命中',cache==null?null:cache/100,cache==null?'—':cache.toFixed(1)+'%']]){
+     const cell=el('div','','',meters);
+     el('span','',name,cell);
+     const bar=el('div','model-meter','',cell);
+     el('i','','',bar).style.width=(ratio??0)*100+'%';
+     el('span','',value,cell);
+   }
+   el('div','model-numbers',compact(tok)+' Token · 占 '+pct(tok/total)+' · 输出 '+compact(out)+' · 未命中 '+(known?compact(known-hit):'—')+' · '+n+' 次采样',block);
    block.title='总量 '+exact(tok)+' · 命中 '+exact(hit)+' / '+exact(known)+' · 有效输出 '+exact(measured)+' / '+(ms/1000).toFixed(2)+' 秒';
  }
- el('div','report-note','速度按有效采样的输出量除以总采样时间，含工具等待。首段从任务开始计时。样本较少时请谨慎比较。',card);
- xiDataSave(card,ctx,'models',rows);
+ el('div','report-note','速度条相对最快模型，倍数相对加权均速。命中条按 0–100% 显示。速度以采样输出除以采样时长，包含工具等待。',card);
+ xiDataSave(card,ctx,'models',rows.map(r=>[...r,r[3]?r[3]-r[4]:null,
+   +(100*r[1]/total).toFixed(2),r[8]!=null&&baseline?+(r[8]/baseline).toFixed(3):null]));
 }
 function xiSpeeds(parent,ctx,points){
  const head=el('div','trendhead speed-head','',parent);
@@ -204,8 +238,11 @@ function xiSpeeds(parent,ctx,points){
    return;
  }
  const rate=([ts,start,out,span,delta])=>[ts,start,out,span,delta,+(out*1000/(ts-start)).toFixed(2),span?+(delta*1000/span).toFixed(2):null];
- const rows=points.map(rate);
+ const history=points.slice(-600).map(rate),rows=history.slice();
  const nav=el('nav','','',head);
+ const tools=el('div','trendhead speed-tools','',parent);
+ const range=el('nav','','',tools),summary=el('span','','',tools);
+ const scale=el('div','speed-scale','',parent);
  const caption=el('div','speed-label','',parent);
  const chart=el('div','speed-chart','',parent);
  const ns='http://www.w3.org/2000/svg';
@@ -214,7 +251,7 @@ function xiSpeeds(parent,ctx,points){
  const cursor=el('i','','',chart);
  chart.tabIndex=0;chart.setAttribute('aria-label','输出速度曲线，按左右键查看采样点');
  const X=i=>rows.length===1?250:5+490*i/(rows.length-1);
- let idx=rows.length-1,selected=0;
+ let idx=rows.length-1,selected=0,limit=0;
  const at=()=>{const r=rows[idx];cursor.style.left=X(idx)/5+'%';
    caption.textContent=new Date(r[0]).toLocaleString('zh-CN')+' · 平均 '+r[5].toFixed(1)+' · 瞬时 '+(r[6]==null?'—':r[6].toFixed(1))+' tok/s';
  };
@@ -236,39 +273,59 @@ function xiSpeeds(parent,ctx,points){
      svg.appendChild(line);
    }
    chart.title='纵轴 0–'+max.toFixed(1)+' tok/s · 按采样先后排列，换轮断开';
+   const values=rows.map(r=>r[6]).filter(Number.isFinite).sort((a,b)=>a-b);
+   const mid=Math.floor(values.length/2);
+   const median=values.length?(values[mid]+values[Math.floor((values.length-1)/2)])/2:null;
+   summary.textContent='瞬时中位 '+(median==null?'—':median.toFixed(1))+' · 峰值 '+(values.length?values.at(-1).toFixed(1):'—')+' tok/s';
+   scale.textContent='0 – '+max.toFixed(1)+' tok/s';
    [...nav.children].forEach((b,i)=>b.classList.toggle('on',[0,5,6][i]===kind));
  }
  for(const [k,s] of [[0,'双线'],[5,'平均'],[6,'瞬时']])xiBtn(nav,s,()=>plot(k));
  const select=i=>{idx=Math.max(0,Math.min(rows.length-1,i));at()};
  chart.onpointermove=e=>{const b=chart.getBoundingClientRect();if(b.width)select(Math.round(((e.clientX-b.left)/b.width*500-5)/490*(rows.length-1)))};
- chart.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();select(idx+(e.key==='ArrowLeft'?-1:1))}};
+ chart.onkeydown=e=>{
+   const next={ArrowLeft:idx-1,ArrowRight:idx+1,Home:0,End:rows.length-1}[e.key];
+   if(next!=null){e.preventDefault();select(next)}
+ };
  plot(0);at();
  const note=el('div','report-note','',parent);
- const describe=()=>{note.textContent='最近 '+rows.length+' 次输出采样 · 平均从本轮开始计算，瞬时取相邻采样差值。含工具等待，跨轮断开。'};
+ const describe=()=>{note.textContent='显示 '+rows.length+' 次输出采样 · 平均从本轮开始计算，瞬时取相邻采样差值。含工具等待，跨轮断开。'};
  describe();
- xiDataSave(parent,ctx,'speeds',rows);
+ const captionCount=xiDataSave(parent,ctx,'speeds',rows);
+ function windowRows(follow=true){
+   const prev=rows[idx];
+   const scope=limit===-1?history.filter(r=>r[1]===history.at(-1)[1]):history.slice(-limit);
+   rows.splice(0,rows.length,...scope);
+   plot(selected);select(follow?rows.length-1:Math.max(0,rows.indexOf(prev)));describe();captionCount();
+   [...range.children].forEach((b,i)=>b.classList.toggle('on',[0,100,30,-1][i]===limit));
+ }
+ for(const [n,text] of [[0,'全部'],[100,'近 100'],[30,'近 30'],[-1,'最近一轮']])
+   xiBtn(range,text,()=>{limit=n;windowRows()},n===limit);
  parent.appendRate=point=>{
-   const last=rows.at(-1);
+   const last=history.at(-1);
    if(point[0]<=last[0]||point[1]===last[1]&&point[2]<=last[2])return;
    const follow=idx===rows.length-1;
-   rows.push(rate(point));
-   if(rows.length>600){rows.shift();idx=Math.max(0,idx-1)}
-   plot(selected);select(follow?rows.length-1:idx);describe();
+   history.push(rate(point));
+   if(history.length>600)history.shift();
+   windowRows(follow||point[1]!==last[1]&&limit===-1);
  };
 }
 function xiReports(card,data,ctx,prefs,refresh){
+ prefs.now=new Date();
  const filter=el('div','actions','',card);
  const periods=[['day','日报'],['week','周报'],['month','月报'],['30','近 30 天']];
  for(const [k,name] of periods)xiBtn(filter,name,()=>{prefs.period=k;prefs.offset=0;refresh()},prefs.period===k);
  xiBtn(filter,'上一期',()=>{prefs.offset--;refresh()});
  xiBtn(filter,'下一期',()=>{prefs.offset++;refresh()}).disabled=prefs.offset>=0;
- const {period,offset}=prefs,r=xiPeriod(data,period,offset),prior=xiPeriod(data,period,offset-1);
- const multi=period==='week'||period==='month';
- const same=multi?xiCompare(data,period,offset).previous:null;
- const title=periods.find(([k])=>k===period)[1],comparison=multi?(same.base?'较上一期 '+same.change:same.change):'较上一期 '+xiChange(r.tok,prior.tok);
+ const {period,offset}=prefs, multi=period!=='30';
+ const compared=xiCompare(data,period,offset,prefs.now),r=compared.period;
+ const annual=multi&&prefs.reference==='year';
+ const same=annual?compared.year:compared.previous;
+ const ref=annual?(period==='day'?'上周同日':period==='week'?'52 周前':'去年同月'):'上一期';
+ const title=periods.find(([k])=>k===period)[1],comparison=same.base?'较'+ref+' '+same.change:same.change;
  if(offset)xiBtn(filter,'本期',()=>{prefs.offset=0;refresh()});
  const line=el('div','row report-title','',card);
- el('b','',r.range,line);el('span','',comparison,line).title=multi?same.range+' 对比 '+same.prior+' · '+exact(same.base)+' Token':'上期 '+exact(prior.tok)+' Token';
+ el('b','',r.range,line);el('span','',comparison,line).title=same.range+' 对比 '+same.prior+' · '+exact(same.value)+' / '+exact(same.base)+' Token';
  const grid=el('div','grid report-grid','',card);
  for(const [label,value,hint] of [['Token 总量',compact(r.tok),exact(r.messages)+' 条消息'],['缓存命中率',pct(r.cache),'命中 '+compact(r.hits)+' · 未命中 '+compact(r.miss)],
    ['完成 '+r.completed+' 轮',xiElapsed(r.seconds),r.model]]){
@@ -277,8 +334,9 @@ function xiReports(card,data,ctx,prefs,refresh){
  }
  if(multi){
    xiTrendPanel(card,data,ctx,prefs,refresh);
-   el('b','daily-split','本期每日明细',card);
+   if(period!=='day')el('b','daily-split','本期每日明细',card);
  }
+ if(!multi&&same.cut<24)el('div','report-note','环比两期末日均截止 '+same.cut+':00。总量包含当前小时。',card);
  if(r.rows.length>1)xiGraph(card,r.rows);
  else el('p','','缓存命中 '+exact(r.hits)+' · 未命中 '+exact(r.miss)+' 输入 Token',card);
  const foot=el('div','actions','',card),status=el('div','report-status','',card);
@@ -288,7 +346,8 @@ function xiReports(card,data,ctx,prefs,refresh){
      if(button.disabled)return;
      button.disabled=true;status.textContent='正在生成…';
      try{
-       const result=await ctx.backend.call('saveReport',fmt==='png'?{format:fmt,image:xiReportImage(r,title,comparison)}:{format:fmt,rows:r.rows});
+       const caption=comparison+' · 基准 '+same.prior+(same.cut<24?' · 两期末日截至 '+same.cut+':00':'');
+       const result=await ctx.backend.call('saveReport',fmt==='png'?{format:fmt,image:xiReportImage(r,title,caption)}:{format:fmt,rows:r.rows});
        status.textContent='已保存到 Downloads / Codex-Usage / '+result.name;
      }catch{status.textContent='保存失败，请检查下载目录权限后重试'}
      finally{button.disabled=false}

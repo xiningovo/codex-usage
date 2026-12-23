@@ -209,13 +209,13 @@ window.codexPlus.extension(ctx => {
     }catch{return null}
   }
   saved=fromStorage();
-  function remember(result){
+  function remember(result,force=false){
     if(!Array.isArray(result?.groups)||!Number.isSafeInteger(result.total))throw Error('本机汇总尚未就绪');
     const at=Date.now();
     saved={...result,at,selected:null};
     // Only the anonymous numeric rollup, dates and model labels are stored.
     // Never persist a selected conversation, its ID, quota or message contents.
-    if(ctx.storage && at-lastWrite>30000){
+    if(ctx.storage && (force||at-lastWrite>30000)){
       const entry={groups:result.groups,total:result.total,at};
       try{
         if(JSON.stringify(entry).length<128*1024)ctx.storage.set(cacheName,entry);
@@ -248,7 +248,7 @@ window.codexPlus.extension(ctx => {
     const root=host.attachShadow({mode:'open'});
     styleSheet(root);
     const frame=home?el('div','frame','',root):null;
-    const ui=home?xiDashboard(frame,ctx,appearance,openDay):status(root);
+    const ui=home?xiDashboard(frame,ctx,appearance,openDay,recalculate):status(root);
     return {host,root,frame,ui};
   }
   function dropPrepared(){
@@ -287,7 +287,7 @@ window.codexPlus.extension(ctx => {
       if(v.home && !v.repaired){
         v.repaired=true;
         v.ui.dispose();
-        v.ui=xiDashboard(v.frame,ctx,appearance,openDay);
+        v.ui=xiDashboard(v.frame,ctx,appearance,openDay,recalculate);
         try{v.ui.update(data,id,preview)}catch{v.ui.update(null)}
       }
       return;
@@ -372,13 +372,20 @@ window.codexPlus.extension(ctx => {
     scheduled=true;
     Promise.resolve().then(()=>{scheduled=false;sync()});
   }
-  function loadHome(navigation=false){
+  let rebuilding=null;
+  function recalculate(){
+    if(!rebuilding)rebuilding=Promise.resolve(homeJob?.promise).then(()=>loadHome(false,true))
+      .finally(()=>{rebuilding=null});
+    return rebuilding;
+  }
+  function loadHome(navigation=false,rebuild=false){
     if(homeJob||ctx.disposed)return homeJob?.promise||Promise.resolve(null);
     const job={navigation:navigation===true};
     homeJob=job;
-    job.promise=Promise.resolve().then(()=>ctx.backend.call('snapshot',{home:true,id:''},{timeout:5500})).then(result=>{
+    job.promise=Promise.resolve().then(()=>ctx.backend.call('snapshot',{home:true,id:'',...(rebuild?{rebuild:true}:{})},{timeout:rebuild?50000:5500})).then(result=>{
       if(ctx.disposed||homeJob!==job)return;
-      const value=remember(result);
+      const value=remember(result,rebuild);
+      if(rebuild){dueBar=0;rollup=null}
       primedValue=job.navigation?value:null;
       dueHome=Date.now()+15000;retryHome=0;
       for(const v of views)if(inHome(v))paint(v,value);

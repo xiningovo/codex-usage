@@ -5,15 +5,18 @@ import sqlite3
 import time
 import re
 from contextlib import closing
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from metrics import home, usage, log_file, scan, periods, zstd
 
 from detail import alias,daily_times,timeline
+import metrics
+import segments
 
 def summary(db):
-    extra={'ids':[],'spans':[],'hours':[]}
+    extra={'ids':[],'spans':[],'hours':[],'accounts':[],'audit':Counter()}
     records, limit, events = scan(db, with_activity=True,extra=extra)
     projects = {name: '项目 ' + str(i+1) for i, name in enumerate(sorted(set(x[0] for x in records)))}
     groups = []
@@ -28,7 +31,14 @@ def summary(db):
             if row and row.get('used_percent') is not None:
                 limits.append([limit[0],row.get('window_minutes'),row['used_percent'],row.get('resets_at')])
     now = int(time.time())
-    return dict(groups=groups, hours=extra['hours'], limits=limits, hasActivity=bool(events),
+    audit=extra['audit']
+    audit['dated']=sum(row[3] for g in groups for row in g[3] if row[0])
+    audit['hours']=sum(row[3] for row in extra['hours'])
+    audit['assigned']=sum(row[3] for row in extra['accounts'] if row[2])
+    audit['unassigned']=sum(row[3] for row in extra['accounts'] if not row[2])+audit['undated']
+    audit['checkedAt']=int(time.time()*1000)
+    return dict(groups=groups, hours=extra['hours'], accounts=extra['accounts'], audit=audit,
+                limits=limits, hasActivity=bool(events),
                 keys=list(map(alias,extra['ids'])),days=daily_times(extra['spans']),
                 activity=periods(events, now), activityUntil=now,
                 total=sum(row[3] for group in groups for row in group[3]))
@@ -86,6 +96,9 @@ def request(arg):
     if not isinstance(target,str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,100}',target):
         raise ValueError()
     db = max(home.glob('state_*.sqlite'), key=lambda p:p.stat().st_mtime)
+    if arg.get('rebuild') is True:
+        for fn in (segments.header,segments._prefix,metrics._ledger,metrics._window_index,usage):
+            fn.cache_clear()
     if arg.get('detail') and re.fullmatch('[a-f0-9]{16}',target):
         return timeline(db,target,arg.get('date'))
     if arg.get('home') is True and not target:

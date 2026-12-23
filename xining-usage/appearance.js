@@ -158,6 +158,17 @@ const xiAdditionalTheme=`
  .model-meter,.model-meter i{height:4px;border-radius:9px}
  .model-meter{background:var(--line);margin:6px 0}
  .model-meter i{display:block;background:var(--accent)}
+ .model-baseline{font-size:11.5px;line-height:1.6;background:var(--tile);padding:8px 10px;border-radius:8px;color:var(--muted);margin-top:7px}
+ .model-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr));gap:3px 18px;padding:5px 0}
+ .model-bars>div{display:grid;grid-template-columns:26px 1fr auto;align-items:center;gap:6px;color:var(--muted);font-size:11px}
+ .model-bars>div+div i{background:light-dark(#16866e,#58c6b3)}
+ .speed-tools{margin-top:8px;gap:5px;color:var(--muted);font-size:11px}
+ .speed-tools nav{flex-wrap:wrap}.speed-tools button{padding-inline:6px}
+ .speed-scale{color:var(--muted);font-size:10.5px;text-align:right;margin:5px 0 -4px}
+ .speed-scale+.speed-label{margin-top:4px}
+ .report-title{flex-wrap:wrap}
+ .report-title b{white-space:normal}
+ .speed-chart:focus-visible{outline:1px solid var(--accent)}
  .model-numbers{color:var(--muted);font-size:11px}
  .data-save small{white-space:normal;overflow-wrap:anywhere;margin-right:auto}
  .speed-head{margin-top:12px;--instant:light-dark(#b35210,#ffb66d)}

@@ -112,7 +112,11 @@ def _read(part):
                 elif row['type']=='compacted':item={}
                 else:continue
                 yield dict(type=row['type'],timestamp=row.get('timestamp'),payload=item)
-            except (ValueError,KeyError,TypeError,AttributeError):continue
+            except (ValueError,KeyError,TypeError,AttributeError):
+                # A writer may still be appending the final line. Only report
+                # a broken, terminated counter and never retain its contents.
+                if line.endswith(b'\n') and b'"token_count"' in line[:256]:
+                    yield dict(type='invalid_count',payload={})
 
 @lru_cache(24)
 def _prefix(part):

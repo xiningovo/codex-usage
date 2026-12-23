@@ -14,7 +14,7 @@ const {version}=JSON.parse(readFileSync(manifest,'utf8'));
 const python = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'),
   'Programs', 'Python', 'Python311', 'python.exe');
 
-function createReader() {
+function createReader(storage) {
   let worker, idle;
   const queue = [];
   function end(proc) {
@@ -31,8 +31,8 @@ function createReader() {
     if (!existsSync(python)) throw new Error('需要本机 Python 3.11');
     const proc = spawn(python, ['-I', '-B', '-u', script], {
       stdio: ['pipe','pipe','ignore'], shell: false, windowsHide: true,
-      env: Object.fromEntries(['SYSTEMROOT','WINDIR','USERPROFILE','LOCALAPPDATA','TEMP','TMP','CODEX_HOME']
-        .filter(k => process.env[k]).map(k => [k,process.env[k]]))
+      env: {...Object.fromEntries(['SYSTEMROOT','WINDIR','USERPROFILE','LOCALAPPDATA','TEMP','TMP','CODEX_HOME']
+        .filter(k => process.env[k]).map(k => [k,process.env[k]])),...(storage?{XI_USAGE_STORAGE:storage}:{})}
     });
     worker = proc;
     proc.on('error', () => end(proc));
@@ -52,23 +52,27 @@ function createReader() {
     });
     return proc;
   }
-  return async function read({id = '', home = false, detail=false,date} = {}) {
+  let invalidate=false;
+  async function read({id = '', home = false, detail=false,date,rebuild=false} = {}) {
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{0,100}$/.test(id) || queue.length >= 6)
         throw new Error('无效的用量请求');
       clearTimeout(idle);
       const proc = worker || start();
+      if(invalidate){invalidate=false;rebuild=true}
       return new Promise((resolve,reject) => {
-        const timer = setTimeout(() => {end(proc); proc.kill();}, 16000);
+        const timer = setTimeout(() => {end(proc); proc.kill();}, rebuild?45000:16000);
         queue.push({resolve,reject,timer});
-        proc.stdin.write(JSON.stringify({id,home:!!home && !id,detail:detail===true,date})+'\n');
+        proc.stdin.write(JSON.stringify({id,home:!!home && !id,detail:detail===true,date,rebuild})+'\n');
       });
-  };
+  }
+  read.invalidate=()=>{invalidate=true};
+  return read;
 }
 
 export default function localUsage({dataDir} = {}) {
-  const readSummary = createReader(), readBar = createReader();
+  const readSummary = createReader(dataDir), readBar = createReader();
   const readHistory=createReader();
-  let summary = null;
+  let summary = null,rebuildJob=null;
   return {
     async saveReport(args){return exportReport(args)},
     async history({key,date}={}){
@@ -108,6 +112,13 @@ export default function localUsage({dataDir} = {}) {
     async snapshot(args = {}) {
       if (!args.home || args.id) return readBar(args);
       // A full history scan and the selected chat never share a busy pipe.
+      if (rebuildJob)return rebuildJob;
+      if(args.rebuild===true){
+        rebuildJob=Promise.resolve(summary).catch(()=>{}).then(()=>readSummary({home:true,rebuild:true}))
+          .then(value=>{readBar.invalidate();readHistory.invalidate();return value})
+          .finally(()=>{rebuildJob=null});
+        return rebuildJob;
+      }
       if (!summary) summary=readSummary({home:true}).finally(()=>{summary=null});
       return summary;
     }

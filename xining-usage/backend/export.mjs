@@ -5,22 +5,26 @@ import {randomUUID} from 'node:crypto';
 
 // Only bounded, validated statistics. The renderer cannot supply headers or a file path.
 const schemas={
+ accounts:['本地日期','账号编号（0为未归属）','Token','输入Token','有缓存记录的输入','缓存命中','未命中','输出Token','增量笔数'],
  hours:['本地日期','起始小时','Token','输入Token','有缓存记录的输入','缓存命中','未命中','输出Token','增量笔数'],
  calendar:['日期','Token','消息','有缓存记录的输入','缓存命中','未命中','完成轮数','活跃秒数'],
- models:['模型','Token','输出Token','有缓存记录的输入','缓存命中','采样输出Token','采样毫秒','采样数','输出速度tok/s','命中率%'],
- periods:['开始日期','结束日期','Token','消息','环比本期天数','环比本期Token','上期Token','同期本期天数','同期本期Token','历史同期Token'],
+ models:['模型','Token','输出Token','有缓存记录的输入','缓存命中','采样输出Token','采样毫秒','采样数','输出速度tok/s','命中率%','缓存未命中','用量占比%','相对均速倍数'],
+ periods:['开始日期','结束日期','Token','消息','环比本期天数','环比本期Token','上期Token','同期本期天数','同期本期Token','历史同期Token',
+   '上期开始','上期结束','环比末日截止小时','历史同期开始','历史同期结束','同期末日截止小时'],
  speeds:['时间戳ms','轮次开始ms','本轮累计输出Token','采样间隔ms','新增输出Token','平均tok/s','瞬时tok/s']
 };
+const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&
+  Number.isFinite(Date.parse(s+'T12:00:00Z'))&&new Date(s+'T12:00:00Z').toISOString().slice(0,10)===s;
 function valid(kind,value,i){
-  if(kind==='hours'){
-    if(i===0)return typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&
-      Number.isFinite(Date.parse(value+'T12:00:00Z'))&&new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
-    return Number.isSafeInteger(value)&&value>=0&&(i!==1||value<24);
+  if(kind==='hours'||kind==='accounts'){
+    if(i===0)return date(value)||kind==='accounts'&&value==='';
+    return Number.isSafeInteger(value)&&value>=0&&(i!==1||value<(kind==='hours'?24:5));
   }
   if(kind==='models'&&i===0)return typeof value==='string'&&/^[\p{L}\p{N}_.][\p{L}\p{N} ._/:+@()\[\]-]{0,127}$/u.test(value);
-  if((kind==='periods'&&i<2)||(kind==='calendar'&&!i))return typeof value==='string'&&/^\d{4}-\d\d-\d\d$/.test(value);
-  if(value===null)return kind==='models'&&[2,8,9].includes(i)||kind==='speeds'&&[3,4,6].includes(i);
-  const decimal=kind==='models'&&i>=8||kind==='speeds'&&i>=5;
+  if((kind==='periods'&&[0,1,10,11,13,14].includes(i))||(kind==='calendar'&&!i))return date(value);
+  if(kind==='periods'&&[12,15].includes(i)&&value>24)return false;
+  if(value===null)return kind==='models'&&[2,8,9,10,12].includes(i)||kind==='speeds'&&[3,4,6].includes(i);
+  const decimal=kind==='models'&&[8,9,11,12].includes(i)||kind==='speeds'&&i>=5;
   return (decimal?Number.isFinite(value):Number.isSafeInteger(value))&&value>=0&&value<=Number.MAX_SAFE_INTEGER;
 }
 export async function exportReport({format,rows,image,kind='calendar'}={},base=homedir()){
@@ -34,14 +38,17 @@ export async function exportReport({format,rows,image,kind='calendar'}={},base=h
   }else{
     if(typeof kind!=='string'||!Object.hasOwn(schemas,kind))throw Error('不支持的数据类型');
     const header=schemas[kind];
-    if(!Array.isArray(rows)||!rows.length||rows.length>4000||rows.some(r=>!Array.isArray(r)||
+    if(!Array.isArray(rows)||!rows.length||rows.length>(kind==='accounts'?20000:4000)||rows.some(r=>!Array.isArray(r)||
        r.length!==header.length||!header.every((_,i)=>valid(kind,r[i],i))))throw Error('统计数据格式不符');
     content=format==='json'?JSON.stringify(rows.map(row=>Object.fromEntries(header.map((k,i)=>[k,row[i]]))),null,2):
       '\uFEFF'+[header,...rows].map(r=>r.join(',')).join('\r\n')+'\r\n';
   }
   const folder=join(base,'Downloads','Codex-Usage');
   await mkdir(folder,{recursive:true});
-  const name='Codex-'+(format==='png'||kind==='calendar'?'':kind+'-')+new Date().toISOString().slice(0,10)+'-'+randomUUID().slice(0,8)+'.'+format;
+  const today=new Date(),localMs=+today-today.getTimezoneOffset()*60000;
+  const dates=format==='png'||kind==='models'||kind==='speeds'?[]:rows.flatMap(r=>kind==='periods'?r.slice(0,2):[r[0]]).filter(Boolean).sort();
+  const span=dates.length?dates[0]+(dates.at(-1)!==dates[0]?'_'+dates.at(-1):''):new Date(localMs).toISOString().slice(0,10);
+  const name='Codex-'+(format==='png'?'report':kind)+'-'+span+'-'+randomUUID().slice(0,8)+'.'+format;
   await writeFile(join(folder,name),content,{flag:'wx'});
   return {name};
 }

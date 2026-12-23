@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from contextlib import closing, contextmanager
 from datetime import datetime,date
-import os, sqlite3, json, io
+import os, sqlite3, json, io, hashlib, time, tempfile
 import zstandard as zstd
 from segments import events as segment_events, header, lineage, inherited, FIELDS
 home=Path(os.getenv('CODEX_HOME') or (Path.home()/'.codex')).resolve()
@@ -153,14 +153,79 @@ def _increments(values,prior,step):
     known=inputs if inputs is not None and hits is not None and hits<=inputs else 0
     return tokens,inputs or 0,known,hits if known else 0,out or 0
 
+def account_windows():
+    """Local, explicitly bound weekly reset times only. No account names or login state."""
+    try:
+        root=Path(os.environ['LOCALAPPDATA'])/'XiningWidgets/direct/warmup/cc-stack-v1'
+        marker=(root/'enabled').read_bytes()
+        if len(marker)!=64 or any(ch not in b'0123456789abcdef' for ch in marker):return ()
+        scope=hashlib.sha256(b'quota-v1:'+marker).digest()[:16]
+        with closing(sqlite3.connect((root/'history.sqlite3').as_uri()+'?mode=ro',uri=True,timeout=.3)) as c:
+            rows=c.execute('SELECT slot,reset,at FROM windows WHERE scope=? AND minutes=10080 ORDER BY slot',
+                           (scope,)).fetchall()
+        now=int(time.time())
+        if ([i for i,_,_ in rows]!=[1,2,3,4] or any(type(reset) is not int or type(at) is not int
+                or not 0<at<reset<=at+604920000 or at>now*1000+5000 for _,reset,at in rows)
+                or (root/'enabled').read_bytes()!=marker):return ()
+        # A week cannot be inferred by adding or subtracting seven days. Keep
+        # only boundaries actually observed under this same route binding.
+        samples={(slot,reset//1000) for slot,reset,_ in rows}
+        if os.getenv('XI_USAGE_STORAGE'):
+            path=Path(os.environ['XI_USAGE_STORAGE'])/'week-links-v1.json'
+            if path.is_symlink():return ()
+            old=None
+            try:
+                if path.stat().st_size<65536:
+                    old=json.loads(path.read_bytes())
+                    if old['scope']==scope.hex():
+                        samples.update((i,t) for i,t in old['links'] if type(i) is int and 1<=i<=4
+                                       and type(t) is int and now-400*86400<t<=now+604920)
+            except (OSError,ValueError,TypeError,KeyError):pass
+            saved=dict(scope=scope.hex(),links=[list(v) for v in sorted(samples)])
+            if old!=saved:
+                try:
+                    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+                        f.write(json.dumps(saved).encode())
+                    try:os.replace(f.name,path)
+                    finally:Path(f.name).unlink(missing_ok=True)
+                except OSError:pass
+        return tuple(sorted(samples))
+    except (KeyError,OSError,sqlite3.Error,ValueError,TypeError):
+        return ()
+
+
+@lru_cache(16)
+def _window_index(links):
+    result=defaultdict(set)
+    for slot,reset in links:
+        for second in range(reset-2,reset+3):result[second].add(slot)
+    return result
+
+
+def account_slot(rate,when,links):
+    if not links or not isinstance(rate,dict) or rate.get('limit_id')!='codex':return 0
+    weeks=[v for k in ('primary','secondary') if isinstance(v:=rate.get(k),dict)
+           and v.get('window_minutes')==10080]
+    if len(weeks)!=1:return 0
+    t=weeks[0].get('resets_at')
+    used=weeks[0].get('used_percent')
+    if (type(t) is not int or not 0<t-when<=604802 or type(used) not in (int,float)
+            or not 0<=used<=100):return 0
+    slots=_window_index(links).get(t,())
+    return next(iter(slots)) if len(slots)==1 else 0
+
+
 @lru_cache(180)
-def _ledger(parts):
+def _ledger(parts,links=None):
     days=defaultdict(Counter);last=[0]*4;model=None;limits=None;activity=[];spans=[];start=None
-    hours={}
+    hours={};accounts={};issues=Counter()
     anchor=None
     unknown=parts[0].continued
     for e in segment_events(parts):
         try:
+            if e['type']=='invalid_count':
+                issues['invalid']+=1
+                continue
             p=e['payload']
             if e['type']=='turn_context':
                 next_model=p.get('model')
@@ -194,16 +259,25 @@ def _ledger(parts):
             info=p.get('info')
             if not info:continue
             a=info['total_token_usage']
-            if not isinstance(a,dict):continue
+            if not isinstance(a,dict):
+                issues['invalid']+=1
+                continue
             vals=[v if type(v) is int and v>=0 else None for v in (a.get(i) for i in FIELDS)]
-            if not vals[0]:continue
+            if not vals[0]:
+                if vals[0] is None:issues['invalid']+=1
+                continue
             step=info.get('last_token_usage') or {}
-            if not isinstance(step,dict):continue
+            if not isinstance(step,dict):
+                issues['invalid']+=1
+                continue
             if unknown:
                 last=inherited(info)
                 for i in (1,2,3):
                     if type(step.get(FIELDS[i])) is not int:last[i]=None
                 unknown=False
+            if vals[0]<last[0]:
+                issues['backwards']+=1
+                continue
             if vals[0]==last[0]:
                 # An identical snapshot may restore a previously absent field.
                 for i in (1,2,3):
@@ -218,6 +292,12 @@ def _ledger(parts):
                 c['tok']+=tok;c['in']+=inputs;c['hit']+=cached;c['out']+=out;c['known']+=known
                 bucket=hours.setdefault((d,model,moment.hour),[0]*6)
                 for idx,amount in enumerate((tok,inputs,known,cached,out,1)):bucket[idx]+=amount
+                if links is not None:
+                    # Never credit accumulated catch-up to the latest account.
+                    exact=type(step.get('total_tokens')) is int and step['total_tokens']==tok
+                    slot=account_slot(rate,int(moment.timestamp()),links) if exact else 0
+                    named=accounts.setdefault((d,model,slot),[0]*6)
+                    for idx,amount in enumerate((tok,inputs,known,cached,out,1)):named[idx]+=amount
                 output=out-(inherited_output(info) if not last[0] else 0)
                 if start is not None and output>0:
                     ms=int(moment.timestamp()*1000)
@@ -227,8 +307,10 @@ def _ledger(parts):
                         c['samples']+=1
                     anchor=ms
                 last=vals
-        except (KeyError,ValueError,TypeError):continue
-    return dict(days),limits,tuple(activity),tuple(spans),last[0],hours
+        except (KeyError,ValueError,TypeError,AttributeError,OverflowError,OSError):
+            issues['invalid']+=1
+    result=dict(days),limits,tuple(activity),tuple(spans),last[0],hours
+    return result if links is None else (*result,accounts,issues)
 
 def scan(db,with_activity=False,extra=None):
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=1)) as c:
@@ -259,15 +341,25 @@ def scan(db,with_activity=False,extra=None):
                         if day:counts[date.fromisoformat(day)]+=n
             except (sqlite3.Error,ValueError):counts.update(history[part.key])
         return counts or history.get(tid)
+    inspect=extra is not None and 'accounts' in extra
+    links=account_windows() if inspect else None
+    ahead={}
+    if inspect:extra['audit']['linked']=bool(links)
     for path,cwd,model,arch,src,tokens,tid,created in rows:
         if extra is not None:extra['ids'].append(tid)
-        parts=();latest=0;hours={}
+        parts=();latest=0;hours={};accounts={}
         try:
             parts=lineage(log_file(path),tid)
-            days,lim,activity,spans,latest,hours=_ledger(parts)
+            if inspect:
+                days,lim,activity,spans,latest,hours,accounts,issues=_ledger(parts,links)
+                extra['audit'].update(issues)
+                if parts[0].continued:extra['audit']['gaps']+=1
+            else:days,lim,activity,spans,latest,hours=_ledger(parts)
             if extra is not None and 'subagent' not in (src or ''):extra['spans'].extend(spans)
             if with_activity:events.extend(activity)
-        except (OSError,zstd.ZstdError):days,lim={},None
+        except (OSError,zstd.ZstdError):
+            days,lim={},None
+            if inspect:extra['audit']['unreadable']+=1
         days={k:Counter(v) for k,v in days.items()}
         counts=messages(parts,tid)
         if counts:
@@ -276,6 +368,10 @@ def scan(db,with_activity=False,extra=None):
         if not days:days[(datetime.fromtimestamp(created).date(),model)]=Counter()
         missing=max(tokens or 0,latest)-sum(v['tok'] for v in days.values())
         if missing>0:days.setdefault((None,model),Counter())['missing']=missing
+        if inspect:
+            extra['audit']['undated']+=max(0,missing)
+            if latest>(tokens or 0):ahead[tid]=latest
+            elif latest and latest<(tokens or 0):extra['audit']['different']+=1
         if lim and (not limits or lim[0]>limits[0]):limits=lim
         if hours and extra is not None and 'hours' in extra:
             # Index rows only in this snapshot, avoiding duplicate dates, model
@@ -283,7 +379,19 @@ def scan(db,with_activity=False,extra=None):
             rows_by_key={key:i for i,key in enumerate(days)}
             extra['hours'].extend([len(records),rows_by_key[d,m],hour,*values]
                                   for (d,m,hour),values in hours.items())
+            if inspect:
+                extra['accounts'].extend([len(records),rows_by_key[d,m],slot,*values]
+                                         for (d,m,slot),values in accounts.items())
         if days:records.append((cwd or '',model,arch,'subagent' in (src or ''),days))
+    # The index was read before scanning. During a live turn a newer log
+    # entry can already have reached SQLite by the time the scan finishes.
+    if ahead:
+        try:
+            with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=.3)) as c:
+                for tid,n in c.execute('select id,tokens_used from threads'):
+                    if tid in ahead and n==ahead[tid]:del ahead[tid]
+        except sqlite3.Error:pass
+        if ahead:extra['audit']['different']+=len(ahead)
     return (records,limits,events) if with_activity else (records,limits)
 
 def periods(events,now):
